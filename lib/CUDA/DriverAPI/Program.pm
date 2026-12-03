@@ -2,7 +2,7 @@ package CUDA::DriverAPI::Program;
 use v5.40;
 use Carp ();
 
-our $VERSION = "0.02";
+our $VERSION = "v0.0.1";
 
 # Created by CUDA::DriverAPI::Device->compile, ->load and ->load_file. Like a
 # buffer, it keeps its device object alive and unloads its code when it goes

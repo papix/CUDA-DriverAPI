@@ -75,7 +75,7 @@
          "web" : "https://github.com/papix/CUDA-DriverAPI"
       }
    },
-   "version" : "0.02",
+   "version" : "v0.0.1",
    "x_contributors" : [
       "boolfool <boolfool0130@gmail.com>"
    ],

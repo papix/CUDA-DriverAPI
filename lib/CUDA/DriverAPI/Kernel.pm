@@ -3,7 +3,7 @@ use v5.40;
 use Carp         ();
 use Scalar::Util qw(looks_like_number);
 
-our $VERSION = "0.02";
+our $VERSION = "v0.0.1";
 
 # pack() formats of the kernel argument types, in native byte order. `bytes`
 # passes an already packed string (e.g. a struct) as is.

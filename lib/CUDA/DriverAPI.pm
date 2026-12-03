@@ -2,7 +2,7 @@ package CUDA::DriverAPI;
 use v5.40;
 use Carp ();
 
-our $VERSION = "0.02";
+our $VERSION = "v0.0.1";
 
 use XSLoader;
 XSLoader::load(__PACKAGE__, $VERSION);
@@ -96,6 +96,9 @@ CUDA::DriverAPI runs CUDA kernels from Perl. It uses each device's primary
 context (shared with the CUDA Runtime API), loads code with the
 context-independent C<cuLibrary*> API, and compiles CUDA C++ source at run
 time with NVRTC.
+
+This is a prototype: until v1.0.0 the API may change between releases, as
+recorded in F<Changes>.
 
 The objects are:
 

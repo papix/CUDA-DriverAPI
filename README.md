@@ -46,6 +46,9 @@ context (shared with the CUDA Runtime API), loads code with the
 context-independent `cuLibrary*` API, and compiles CUDA C++ source at run
 time with NVRTC.
 
+This is a prototype: until v1.0.0 the API may change between releases, as
+recorded in `Changes`.
+
 The objects are:
 
 - [CUDA::DriverAPI::Device](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3ADevice)

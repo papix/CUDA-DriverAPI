@@ -3,6 +3,8 @@ Revision history for Perl extension CUDA-DriverAPI
 {{$NEXT}}
 
     - First release to CPAN
+    - Use semantic versions in dotted form, starting at v0.0.1 (a prototype:
+      the API may still change before v1.0.0)
     - Require Perl 5.40 and CUDA 12.0 or later, including NVRTC
     - Object API: CUDA::DriverAPI->device returns a CUDA::DriverAPI::Device
       (the device's primary context), which allocates
