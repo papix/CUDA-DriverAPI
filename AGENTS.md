@@ -31,12 +31,11 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   any new one to `CU_FUNCTIONS` in the XS, which resolves it with
   `cuGetProcAddress` when the first device object is created. Every entry
   point is resolved at version 12000 and must have its CUDA 12.0 signature in
-  `cuda.h`: newer
-  versions can return another ABI under the same name (13.0's
+  `cuda.h`: newer versions can return another ABI under the same name (13.0's
   `cuCtxSynchronize` takes a context); `author/check-driver-abi.pl` (run by
-  `author/lint.sh`) checks this against `cudaTypedefs.h`. A function newer than CUDA 12.0
-  (like `cuFuncGetParamInfo`, 12.4) must stay optional, with a hand-written
-  typedef, so that the minimum toolkit and driver stay at 12.0.
+  `author/lint.sh`) checks this against `cudaTypedefs.h`. A function newer
+  than CUDA 12.0 (like `cuFuncGetParamInfo`, 12.4) must stay optional, with a
+  hand-written typedef, so that the minimum toolkit and driver stay at 12.0.
 - Objects belong to the process that created them (`pid`): in a forked child,
   methods croak and releasing calls no driver function.
 - The driver loads code lazily: `load` of a broken image succeeds and fails at
