@@ -185,10 +185,6 @@ subtest 'released buffers are refused as kernel arguments' => sub {
     $scoped->destroy;
     like dies { $axpy->launch(grid => 1, block => 1, args => [ [ f32 => 1 ], $destroyed, $destroyed, [ i32 => 1 ] ]) },
         qr/The buffer has already been freed/, 'released by destroy';
-
-    my $other = CUDA::DriverAPI->device->buffer(size => 4);
-    like dies { $axpy->launch(grid => 1, block => 1, args => [ [ f32 => 1 ], $other, $other, [ i32 => 1 ] ]) },
-        qr/The buffer belongs to another device object/;
 };
 
 subtest 'a stale buffer never touches a newer allocation at the same address' => sub {

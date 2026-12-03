@@ -169,6 +169,8 @@ sub _is_buffer ($value) {
     return blessed($value) && $value->isa('CUDA::DriverAPI::Buffer');
 }
 
+sub CLONE_SKIP { return 1 }
+
 1;
 
 __END__
@@ -247,7 +249,8 @@ With C<< signature => [ @types ] >>, each argument is a plain value of its
 type: a number, a buffer or a device pointer for C<ptr>, a string for
 C<bytes>. A C<< [ $type => $value ] >> pair is accepted if its type matches.
 
-A buffer must belong to the same device object and not be freed. When the
+A buffer must not be freed and must belong to the same device (any device
+object for the same ordinal, as they share the primary context). When the
 driver can report the kernel's parameters (CUDA 12.4 or later), the number of
 arguments and the size of each are checked against them before the launch,
 and a signature is checked when the kernel is looked up.

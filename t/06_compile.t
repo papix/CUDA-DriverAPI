@@ -127,12 +127,17 @@ subtest 'destroy unloads programs that are still alive' => sub {
     ok lives { undef $program }, 'releasing afterwards is a no-op';
 };
 
-subtest 'buffers from another device object are refused' => sub {
-    my $other  = CUDA::DriverAPI->device;
+subtest 'buffers from another object for the same device work' => sub {
+    my $other  = CUDA::DriverAPI->device($dev->ordinal);
     my $kernel = $dev->compile($source)->kernel('scale');
-    my $buffer = $other->buffer(size => 4);
-    like dies { $kernel->launch(grid => 1, block => 1, args => [ [ f32 => 1 ], $buffer, [ i32 => 1 ] ]) },
-        qr/The buffer belongs to another device object/;
+    my $buffer = $other->buffer(data => pack('f', 2));
+    $kernel->launch(grid => 1, block => 1, args => [ [ f32 => 3 ], $buffer, [ i32 => 1 ] ]);
+    is unpack('f', $buffer->read), 6, 'they share the primary context';
+
+    skip_all 'a second device is needed to see buffers refused' unless CUDA::DriverAPI->device_count > 1;
+    my $second = CUDA::DriverAPI->device(1)->buffer(size => 4);
+    like dies { $kernel->launch(grid => 1, block => 1, args => [ [ f32 => 1 ], $second, [ i32 => 1 ] ]) },
+        qr/The buffer belongs to device 1, not 0/;
 };
 
 done_testing;

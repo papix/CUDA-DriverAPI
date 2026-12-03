@@ -121,9 +121,11 @@ sub _device ($self) {
     return $device;
 }
 
-# The pointer to pass to a kernel launched on $device.
+# The pointer to pass to a kernel launched on $device. Every object for the
+# same ordinal shares the primary context, where the pointer is valid.
 sub _kernel_ptr ($self, $device) {
-    Carp::croak("The buffer belongs to another device object") unless $self->_device == $device;
+    Carp::croak("The buffer belongs to device " . $self->_device->ordinal . ", not " . $device->ordinal)
+        unless $self->_device->ordinal == $device->ordinal;
     return $self->{ptr};
 }
 

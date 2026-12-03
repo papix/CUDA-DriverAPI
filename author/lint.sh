@@ -39,6 +39,10 @@ for file in t/ptx/*.ptx; do
     fi
 done
 
+echo '== driver ABI'
+# Driver functions are resolved at CUDA 12.0; their cuda.h types must match.
+perl author/check-driver-abi.pl || status=1
+
 echo '== English only'
 # The repository is written in English; flag Japanese text in tracked files.
 # Perl decodes the files as UTF-8 itself, so the locale does not matter.

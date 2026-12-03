@@ -124,9 +124,13 @@ subtest 'signatures are checked' => sub {
     like dies { $program->kernel('kernel_axpy', signature => [qw(f32 ptr ptr f16)]) },
         qr/Unknown argument type in signature: f16/;
     like dies { $program->kernel('kernel_axpy', unknown => 1) }, qr/Unknown argument: unknown/;
+};
+
+subtest 'signatures are checked against the kernel' => sub {
 
     # cuFuncGetParamInfo needs a CUDA 12.4 driver; older ones launch unchecked.
     skip_all 'the driver cannot report kernel parameters' unless $axpy->{sizes};
+    my $program = $dev->load_file($path);
     like dies { $program->kernel('kernel_axpy', signature => [qw(f32 ptr ptr)]) },
         qr/Kernel kernel_axpy takes 4 arguments, the signature lists 3/;
     like dies { $program->kernel('kernel_axpy', signature => [qw(f64 ptr ptr i32)]) },
