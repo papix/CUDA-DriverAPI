@@ -62,11 +62,12 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   caller's line.
 - Graphs replay raw pointers: while `Stream->capture` runs,
   `$CUDA::DriverAPI::Graph::KEEP` collects the objects that captured work uses
-  (`Graph::_keep` in kernel launches, fills, copies and event records, once per
-  object) so the graph keeps them alive, and `Device::_stream_handle` refuses
-  other streams. New methods that queue device work must call `_keep`, and
-  copies from Perl data must refuse to run during a capture (their staging
-  memory is gone when the call returns).
+  (once per object) so the graph keeps them alive, and other streams are
+  refused. Every method that queues device work gets its stream handle from
+  `Device::_queue($stream, @objects_used)`, which does both; copies from Perl
+  data must refuse to run during a capture (their staging memory is gone when
+  the call returns). Async copies with a host buffer call `_mark_pending`, so
+  host access waits for them.
 - Versions are semantic versions in dotted form (`v0.0.1`; the maintainer's
   decision, 2026-12): every module's `$VERSION` is the same string, and
   `minil release` bumps them all. Never switch to decimal versions (`0.02`):

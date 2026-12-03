@@ -26,7 +26,11 @@ sub launch ($self, %args) {
     CUDA::DriverAPI::Device::_check_keys(\%args, qw(stream));
     my $device = $self->_device;
     $_->_device for grep { $_->can('_device') } @{ $self->{keep} };    # nothing it uses has been released
-    CUDA::DriverAPI::_graph_launch($device->_context, $self->{handles}[1], $device->_stream_handle($args{stream}));
+    my $stream = $device->_stream_handle($args{stream});
+    CUDA::DriverAPI::_graph_launch($device->_context, $self->{handles}[1], $stream);
+
+    # Host buffers the graph copies from or to wait for it before host access.
+    $_->_mark_pending($device, $stream) for grep { $_->isa('CUDA::DriverAPI::HostBuffer') } @{ $self->{keep} };
 
     return $self;
 }

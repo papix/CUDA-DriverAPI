@@ -243,6 +243,23 @@ subtest 'freeing memory or code that a stream still uses waits for it' => sub {
     ok lives { $dev->synchronize }, 'and nothing failed';
 };
 
+subtest 'host buffers wait for copies still using them' => sub {
+    my $stream = $dev->stream(non_blocking => 1);
+    my $host   = $dev->host_buffer(data => pack('l', 0));
+    my $data   = $dev->buffer(size => 4);
+
+    $slow_set->launch(%one, args => [ $data, 77, $cycles ], stream => $stream);
+    $data->copy_to($host, stream => $stream);
+    ok !$stream->is_done, 'the copy is still queued';
+    is unpack('l', $host->read), 77, 'a read waits for the download';
+
+    $slow_set->launch(%one, args => [ $data, 1, $cycles ], stream => $stream);
+    $data->copy_from($host, stream => $stream);    # uploads 77 once the kernel is done
+    $host->write(pack('l', 5));    # must not change what is uploaded
+    is unpack('l', $data->read(stream => $stream)), 77, 'a write waits for the upload';
+    is $host->read_array(type => 'i32', dims => [1]), [5];
+};
+
 subtest 'release and destroy' => sub {
     my $stream = $dev->stream;
     my $event  = $dev->event;

@@ -37,6 +37,10 @@ sub kernel ($self, $name, %args) {
     my $symbol = $self->{lowered}{$name} // $name;
     my ($function, $sizes) = @{
         $self->{functions}{$symbol} //= do {
+
+            # The first lookup may make the driver load the code, which a
+            # capture does not allow.
+            CUDA::DriverAPI::Graph::_refuse('Looking up a kernel for the first time');
             my $function = CUDA::DriverAPI::_get_function($device->_context, $self->{library}, $symbol);
             [ $function, CUDA::DriverAPI::_param_sizes($device->_context, $function) ];
         }
@@ -46,6 +50,7 @@ sub kernel ($self, $name, %args) {
 
 sub global ($self, $name) {
     Carp::croak("A variable name is required") unless defined $name && length $name;
+    CUDA::DriverAPI::Graph::_refuse('Looking up a variable');
     my $device = $self->_device;
     my ($ptr, $size) =
         CUDA::DriverAPI::_library_global($device->_context, $self->{library},

@@ -1,24 +1,17 @@
 package CUDA::DriverAPI::Kernel;
 use v5.40;
-use Carp         ();
-use Scalar::Util qw(looks_like_number);
+use Carp                    ();
+use Scalar::Util            qw(looks_like_number);
+use CUDA::DriverAPI::Memory ();
 
 our $VERSION = "v0.0.1";
 
-# pack() formats of the kernel argument types, in native byte order. `bytes`
-# passes an already packed string (e.g. a struct) as is.
-#<<< keep the pairs aligned
-my %FORMAT = (
-    i8  => 'c', u8  => 'C',
-    i16 => 's', u16 => 'S',
-    i32 => 'l', u32 => 'L',
-    i64 => 'q', u64 => 'Q',
-    f32 => 'f', f64 => 'd',
-    ptr => 'Q',
-);
-#>>>
-my %SIZE  = map { $_ => length pack $FORMAT{$_}, 0 } keys %FORMAT;
-my @TYPES = (sort(keys %FORMAT), 'bytes');
+# pack() formats of the kernel argument types: the element types of arrays
+# plus device pointers. `bytes` passes an already packed string (e.g. a
+# struct) as is.
+my %FORMAT = (%CUDA::DriverAPI::Memory::ELEMENT_FORMAT, ptr => 'Q');
+my %SIZE   = map { $_ => length pack $FORMAT{$_}, 0 } keys %FORMAT;
+my @TYPES  = (sort(keys %FORMAT), 'bytes');
 
 my $MAX_DIM = 4294967295;
 my $INT_MAX = 2147483647;    # the C int parameters of the occupancy and attribute calls
@@ -88,7 +81,7 @@ sub suggested_block_size ($self, %args) {
     my $device = $self->{program}->_device;
     my ($min_grid, $block) =
         CUDA::DriverAPI::_occupancy_block_size($device->_context, $self->{function}, $shared, $limit);
-    return wantarray ? ($block, $min_grid) : $block;
+    return wantarray ? ($min_grid, $block) : $block;
 }
 
 # The number of threads in a block given as a number or 1 to 3 sizes.
@@ -102,15 +95,6 @@ sub _block_threads ($block) {
     Carp::croak("block must have 1 to 3 sizes") unless @dims >= 1 && @dims <= 3;
     Carp::croak("A block of $threads threads is too large") if $threads > $INT_MAX;
     return $threads;
-}
-
-# One element of a numeric type, packed as a kernel argument would be.
-sub _pack_element ($type, $value) {
-    my $format = $FORMAT{$type};
-    Carp::croak("Unknown element type: " . ($type // 'undef')) unless $format && $type ne 'ptr';
-    Carp::croak("Invalid $type value: " . ($value // 'undef'))
-        unless defined $value && !ref $value && looks_like_number($value);
-    return pack $format, $value;
 }
 
 sub _set_signature ($self, $signature) {
@@ -187,11 +171,9 @@ sub _launch ($self, $config, $values, $stream, $cooperative = false) {
         }
     }
 
-    CUDA::DriverAPI::Graph::_keep($self->{program}, map { ref $_ eq 'ARRAY' ? @$_ : $_ } @$values)
-        if $CUDA::DriverAPI::Graph::KEEP;
     CUDA::DriverAPI::_launch(
         $device->_context, $self->{function}, \@packed, $config,
-        $device->_stream_handle($stream),
+        $device->_queue($stream, $self->{program}, map { ref $_ eq 'ARRAY' ? @$_ : $_ } @$values),
         $cooperative ? 1 : 0
     );
     return;
@@ -328,8 +310,9 @@ How many blocks of this size can be resident on one multiprocessor at once.
 
 =item C<< $kernel->suggested_block_size(shared => $bytes, max_block => $threads) >>
 
-The block size that maximizes occupancy, and in list context also the minimum
-grid size that fills the device: C<($block, $min_grid)>. C<max_block> caps
+The block size that maximizes occupancy. In list context it returns
+C<($min_grid, $block)>, in the order of C<cuOccupancyMaxPotentialBlockSize>,
+where C<$min_grid> is the smallest grid that fills the device. C<max_block> caps
 the block size (default: no cap).
 
 =item C<< $kernel->name >>

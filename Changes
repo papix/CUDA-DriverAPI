@@ -60,6 +60,10 @@ Revision history for Perl extension CUDA-DriverAPI
     - Device->link_code links relocatable device code (CUDA sources compiled
       with -rdc, PTX, cubin, fatbin, objects, libraries) with cuLink*
     - Device->managed_buffer allocates managed (unified) memory
+    - Host buffers wait for the copies queued from or to them before host
+      access
+    - Kernel->suggested_block_size returns (min_grid, block) in list context,
+      in CUDA's order
     - Bounds-check every transfer against the buffer
     - Objects are not cloned into ithreads (CLONE_SKIP) and do nothing in a
       forked child: methods croak, and nothing is released through the

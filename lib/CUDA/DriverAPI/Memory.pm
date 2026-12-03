@@ -1,6 +1,7 @@
 package CUDA::DriverAPI::Memory;
 use v5.40;
-use Carp ();
+use Carp         ();
+use Scalar::Util ();
 
 our $VERSION = "v0.0.1";
 
@@ -16,6 +17,27 @@ our $VERSION = "v0.0.1";
 #   _check_stream($stream)                croak if streams do not apply
 
 my $MAX_EMPTY_ROWS = 65536;
+
+# pack() formats of the array element types, in native byte order. Kernel
+# arguments use the same types (plus ptr and bytes).
+#<<< keep the pairs aligned
+our %ELEMENT_FORMAT = (
+    i8  => 'c', u8  => 'C',
+    i16 => 's', u16 => 'S',
+    i32 => 'l', u32 => 'L',
+    i64 => 'q', u64 => 'Q',
+    f32 => 'f', f64 => 'd',
+);
+#>>>
+
+# One element of a numeric type, packed as the device stores it.
+sub _pack_element ($type, $value) {
+    my $format = defined $type ? $ELEMENT_FORMAT{$type} : undef;
+    Carp::croak("Unknown element type: " . ($type // 'undef')) unless $format;
+    Carp::croak("Invalid $type value: " . ($value // 'undef'))
+        unless defined $value && !ref $value && Scalar::Util::looks_like_number($value);
+    return pack $format, $value;
+}
 
 sub ptr  ($self) { return $self->{ptr} }
 sub size ($self) { return $self->{size} }
