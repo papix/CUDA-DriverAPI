@@ -16,17 +16,19 @@ sub record ($self, $stream = undef) {
     CUDA::DriverAPI::Graph::_keep($self) if $CUDA::DriverAPI::Graph::KEEP;
     my $device = $self->_device;
     CUDA::DriverAPI::_event_record($device->_context, $self->{handle}, $device->_stream_handle($stream));
-    $self->{recorded} = true;
+    $self->{recorded} = true unless $CUDA::DriverAPI::Graph::KEEP;    # graph event nodes carry no timing
     return $self;
 }
 
 sub synchronize ($self) {
+    CUDA::DriverAPI::Graph::_refuse('Synchronizing');
     my $device = $self->_device;
     CUDA::DriverAPI::_event_synchronize($device->_context, $self->{handle});
     return $self;
 }
 
 sub is_done ($self) {
+    CUDA::DriverAPI::Graph::_refuse('Querying an event');
     my $device = $self->_device;
     return CUDA::DriverAPI::_event_query($device->_context, $self->{handle}) ? true : false;
 }

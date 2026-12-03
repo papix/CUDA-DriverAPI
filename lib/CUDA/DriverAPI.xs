@@ -1110,6 +1110,10 @@ PPCODE:
         const char *desc = NULL;
         SV *log = sv_2mortal(newSVpv(error_log, 0));
 
+        if (*info_log) {
+            sv_catpvf(log, "%s%s", SvCUR(log) ? "\n" : "", info_log);
+        }
+
         if (CU(cuGetErrorName)(err, &name) != CUDA_SUCCESS || CU(cuGetErrorString)(err, &desc) != CUDA_SUCCESS) {
             name = "CUresult";
             desc = NULL;

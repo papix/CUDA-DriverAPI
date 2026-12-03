@@ -22,11 +22,12 @@ sub _new ($class, $device, $handles, $key, $token, $keep) {
 sub device ($self) { return $self->{device} // Carp::croak("The graph has already been released") }
 
 sub launch ($self, %args) {
+    Carp::croak("A graph cannot be launched during a capture") if $KEEP;
     CUDA::DriverAPI::Device::_check_keys(\%args, qw(stream));
     my $device = $self->_device;
     $_->_device for grep { $_->can('_device') } @{ $self->{keep} };    # nothing it uses has been released
-    Carp::croak("A graph cannot be launched during a capture") if $KEEP;
     CUDA::DriverAPI::_graph_launch($device->_context, $self->{handles}[1], $device->_stream_handle($args{stream}));
+
     return $self;
 }
 
@@ -49,6 +50,12 @@ sub _device ($self) {
     Carp::croak("The graph has already been released") unless $device->_owns($self->{key}, $self->{token});
     $device->_context;    # croaks in a forked child
     return $device;
+}
+
+# Croaks during a capture, for calls that would wait for or change the device.
+sub _refuse ($what) {
+    Carp::croak("$what is not allowed during a capture") if $KEEP;
+    return;
 }
 
 # Remembers objects used by work queued during a capture.
@@ -101,6 +108,9 @@ launch has its own overhead.
 
 The graph keeps the programs and buffers used by the recorded work alive, and
 C<launch> croaks if one of them was freed or released explicitly.
+
+Events recorded during the capture order the replayed work but carry no
+timing; to time a graph, record events on the stream around C<launch>.
 
 =head1 METHODS
 

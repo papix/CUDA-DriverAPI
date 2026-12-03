@@ -64,11 +64,13 @@ sub limit ($self, $name, $value = undef) {
 }
 
 sub synchronize ($self) {
+    CUDA::DriverAPI::Graph::_refuse('Synchronizing');
     CUDA::DriverAPI::_synchronize($self->_context);
     return;
 }
 
 sub buffer ($self, %args) {
+    CUDA::DriverAPI::Graph::_refuse('Allocating');
     my ($data, $size) = @args{qw(data size)};
     Carp::croak("Specify exactly one of data or size") unless defined($data) xor defined($size);
     _check_keys(\%args, qw(data size));
@@ -95,6 +97,7 @@ sub wrap_buffer ($self, %args) {
 }
 
 sub managed_buffer ($self, %args) {
+    CUDA::DriverAPI::Graph::_refuse('Allocating');
     my ($data, $size) = @args{qw(data size)};
     Carp::croak("Specify exactly one of data or size") unless defined($data) xor defined($size);
     _check_keys(\%args, qw(data size));
@@ -123,7 +126,8 @@ sub link_code ($self, $inputs, %args) {
         my @kinds = grep { defined $input->{$_} } qw(source file), sort keys %LINK_INPUT;
         Carp::croak("Link input $i needs exactly one of source, file, " . join(', ', sort keys %LINK_INPUT))
             unless @kinds == 1;
-        my %allowed = (name => 1, $kinds[0] => 1, $kinds[0] eq 'source' ? (options => 1) : ());
+        my %allowed =
+            ($kinds[0] => 1, $kinds[0] eq 'file' ? () : (name => 1), $kinds[0] eq 'source' ? (options => 1) : ());
         my @unknown = sort grep { !$allowed{$_} } keys %$input;
         Carp::croak("Unknown key in link input $i: @unknown") if @unknown;
 
@@ -171,6 +175,7 @@ sub _compile_relocatable ($self, $input) {
 }
 
 sub host_buffer ($self, %args) {
+    CUDA::DriverAPI::Graph::_refuse('Allocating');
     my ($data, $size) = @args{qw(data size)};
     Carp::croak("Specify exactly one of data or size") unless defined($data) xor defined($size);
     _check_keys(\%args, qw(data size));

@@ -15,17 +15,22 @@ sub priority     ($self) { return $self->{priority} }
 sub non_blocking ($self) { return $self->{non_blocking} }
 
 sub synchronize ($self) {
+    CUDA::DriverAPI::Graph::_refuse('Synchronizing');
     my $device = $self->_device;
     CUDA::DriverAPI::_stream_synchronize($device->_context, $self->{handle});
     return;
 }
 
 sub is_done ($self) {
+    CUDA::DriverAPI::Graph::_refuse('Querying a stream');
     my $device = $self->_device;
     return CUDA::DriverAPI::_stream_query($device->_context, $self->{handle}) ? true : false;
 }
 
 sub wait_for ($self, $event) {
+    Carp::croak("During a capture, work must go to the capturing stream")
+        if defined $CUDA::DriverAPI::Graph::CAPTURE_STREAM
+        && $self->{handle} != $CUDA::DriverAPI::Graph::CAPTURE_STREAM;
     CUDA::DriverAPI::Graph::_keep($event) if $CUDA::DriverAPI::Graph::KEEP;
     my $device = $self->_device;
     CUDA::DriverAPI::_stream_wait_event($device->_context, $self->{handle}, _event_handle($event, $device));

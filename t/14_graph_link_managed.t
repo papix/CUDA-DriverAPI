@@ -95,8 +95,21 @@ subtest 'invalid work during a capture' => sub {
     like dies { $stream->capture('x') }, qr/Expected a code reference/;
     like dies {
         $stream->capture(sub { $dev->buffer(size => 4) })
-    }, qr/CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED/, 'allocating is not allowed';
+    }, qr/Allocating is not allowed during a capture/;
+    like dies {
+        $stream->capture(sub { $stream->synchronize })
+    }, qr/Synchronizing is not allowed during a capture/;
+    like dies {
+        $stream->capture(sub { $dev->synchronize })
+    }, qr/Synchronizing is not allowed during a capture/;
+    like dies {
+        $stream->capture(sub { $stream->is_done })
+    }, qr/Querying a stream is not allowed during a capture/;
     my $other = $dev->stream;
+    my $event = $dev->event->record($other);
+    like dies {
+        $stream->capture(sub { $other->wait_for($event) })
+    }, qr/During a capture, work must go to the capturing stream/, 'waits on another stream too';
     like dies {
         $stream->capture(sub { $data->fill(0, stream => $other) })
     }, qr/During a capture, work must go to the capturing stream/, 'work on another stream would run at once';
@@ -132,6 +145,15 @@ subtest 'events inside a capture are kept, each object once' => sub {
     like dies {
         $stream->capture(sub { $graph->launch })
     }, qr/A graph cannot be launched during a capture/;
+
+    # Events recorded inside a graph carry no timing; time the launch instead.
+    my ($start, $end) = map { $dev->event } 1 .. 2;
+    my $timed = $stream->capture(sub { $start->record; $add->launch(%all, args => [ $data, $n, 1 ]); $end->record });
+    like dies { $end->elapsed_since($start) }, qr/The event has not been recorded yet/, 'capturing records nothing';
+    $start->record($stream);
+    $timed->launch(stream => $stream);
+    $end->record($stream)->synchronize;
+    ok $end->elapsed_since($start) >= 0, 'events around a graph launch time it';
 };
 
 subtest 'release and destroy' => sub {
