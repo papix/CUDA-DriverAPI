@@ -977,10 +977,15 @@ void
 _host_free(SV *ctx, UV ptr)
 CODE:
 {
-    /* Asynchronous copies may still use the memory. */
+    CUresult synced;
+
+    /* Asynchronous copies may still use the memory, so wait for them. The
+     * memory is freed even if that fails (e.g. a sticky kernel error), since
+     * nothing will free it later; the error is reported afterwards. */
     SET_CONTEXT(ctx);
-    CHECK_CU(CU(cuCtxSynchronize)(), "CtxSynchronize");
+    synced = CU(cuCtxSynchronize)();
     CHECK_CU(CU(cuMemFreeHost)(INT2PTR(void *, ptr)), "MemFreeHost");
+    CHECK_CU(synced, "CtxSynchronize");
 }
 
 void
@@ -1192,20 +1197,18 @@ CODE:
         croak("Array of %" UVuf " bytes exceeds the buffer of %" UVuf " bytes", (UV)bytes, limit);
     }
 
-    /* Host memory is packed in place. For the device, the staging area is
-     * freed when the caller's scope ends, also when a ragged row croaks; an
+    /* Packed into a staging area first, so that a ragged row croaks before
+     * the target changes. It is freed when the caller's scope ends; an
      * asynchronous copy from it returns once the driver has taken the data. */
-    if (host) {
-        staging = INT2PTR(char *, SvUV(dst_ptr));
-    }
-    else {
-        Newx(staging, bytes ? bytes : 1, char);
-        SAVEFREEPV(staging);
-    }
+    Newx(staging, bytes ? bytes : 1, char);
+    SAVEFREEPV(staging);
     cursor = staging;
     pack_level(aTHX_ (AV *)SvRV(array), 0, rank, dims, type, esize, &cursor, path, &magic);
 
-    if (bytes && !host) {
+    if (bytes && host) {
+        memcpy(INT2PTR(char *, SvUV(dst_ptr)), staging, bytes);
+    }
+    else if (bytes) {
         SET_CONTEXT(ctx);
         copy_h2d(aTHX_ (CUdeviceptr)SvUV(dst_ptr), staging, bytes, STREAM(stream));
     }

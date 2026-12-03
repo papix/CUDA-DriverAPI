@@ -507,7 +507,9 @@ Calls the code with C<$stream> as the current stream of this device (every
 device object for the same ordinal), and returns what the code returns. Kernel
 launches, C<fill>, copies, reads, writes and event records that are not given
 a C<stream> use the current stream. It is restored when the code returns or
-dies, and calls can nest.
+dies, and calls can nest. Work on a non-blocking stream is not ordered with
+the legacy default stream, so after a C<with_stream> block on one, read the
+results on that stream or synchronize it first.
 
 =item C<< $dev->current_stream >>
 

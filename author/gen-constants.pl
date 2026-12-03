@@ -48,10 +48,18 @@ for my $table (@tables) {
     my ($var, $enum, $prefix) = @$table;
     my ($body) = $header =~ /typedef enum \Q$enum\E \{(.*?)\}/s or die "$enum not found\n";
     my %values;
-    while ($body =~ /^\s*\Q$prefix\E(\w+)\s*=\s*(0x[0-9a-fA-F]+|\d+)/mg) {
+    while ($body =~ /^\s*\Q$prefix\E(\w+)\s*=\s*([^,\n]*?)\s*,?\s*(?:\/[*\/].*)?$/mg) {
         my ($name, $value) = (lc $1, $2);
         next if $name eq 'max';
-        $values{$name} = $value =~ /^0x/ ? hex $value : $value;
+        if ($value =~ /\A(?:0x[0-9a-fA-F]+|[0-9]+)\z/) {
+            $values{$name} = $value =~ /^0x/ ? hex $value : $value;
+        }
+        elsif ($value =~ /\A\Q$prefix\E(\w+)\z/ && defined $values{ lc $1 }) {
+            $values{$name} = $values{ lc $1 };    # an alias of an earlier member
+        }
+        else {
+            die "$prefix\U$name\E = $value: not a number or an earlier member; extend author/gen-constants.pl\n";
+        }
     }
     $out .= "our %$var = (\n";
     $out .= sprintf "    %s => %d,\n", $_, $values{$_}

@@ -76,7 +76,13 @@ sub copy_from ($self, $src, %args) {
 
     my $stream = $device->_stream_handle($args{stream});
     if (blessed $src && $src->isa(__PACKAGE__)) {
-        CUDA::DriverAPI::_copy_d2d($device->_context, $self->{ptr}, $src->_kernel_ptr($device), $size, $stream);
+        my $from = $src->_kernel_ptr($device);
+
+        # The driver does not define copies between overlapping ranges
+        # (easy to ask for with slices of one buffer).
+        Carp::croak("The source and target of the copy overlap")
+            if $from < $self->{ptr} + $size && $self->{ptr} < $from + $size;
+        CUDA::DriverAPI::_copy_d2d($device->_context, $self->{ptr}, $from, $size, $stream);
     }
     else {
         CUDA::DriverAPI::_copy_h2d_async($device->_context, $self->{ptr}, $src->_host_ptr($device), $size, $stream);

@@ -179,6 +179,9 @@ subtest 'pinned host buffers and asynchronous copies' => sub {
     $bytes->write('wxyz');
     is $bytes->read, 'wxyz';
     is $dev->host_buffer(size => 0)->size, 0, 'empty host buffers';
+    my $kept = $dev->host_buffer(data => pack('f*', 9, 9, 9));
+    ok dies { $kept->write_array([ [ 1, 2 ], [3] ], type => 'f32', rank => 2) }, 'a ragged array croaks';
+    is [ unpack 'f*', $kept->read ], [ 9, 9, 9 ], 'and leaves the host buffer unchanged';
 
     like dies { $host->read(stream => $stream) }, qr/A host buffer is read and written directly, without a stream/;
     like dies { $bytes->write('12345') },         qr/Range 0\.\.5 is outside the buffer of 4 bytes/;
@@ -207,7 +210,9 @@ subtest 'copies between device buffers' => sub {
         qr/Copy of 9 bytes exceeds the source of 8 bytes/;
     like dies { $dst->copy_from('x') }, qr/copy_from takes a CUDA::DriverAPI::Buffer or CUDA::DriverAPI::HostBuffer/;
     like dies { $dst->copy_to('x') },   qr/copy_to takes a CUDA::DriverAPI::Buffer or CUDA::DriverAPI::HostBuffer/;
-    like dies { $dst->copy_from($src, at => 1) }, qr/Unknown argument: at/;
+    like dies { $dst->copy_from($src, at => 1) },                qr/Unknown argument: at/;
+    like dies { $src->slice(0, 6)->copy_to($src->slice(2, 6)) }, qr/The source and target of the copy overlap/;
+    ok lives { $src->slice(0, 4)->copy_to($src->slice(4, 4)) }, 'adjacent ranges are fine';
 };
 
 subtest 'freeing memory or code that a stream still uses waits for it' => sub {
