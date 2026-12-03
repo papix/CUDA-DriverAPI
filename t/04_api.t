@@ -151,7 +151,9 @@ subtest 'launch options are checked' => sub {
     like dies { $axpy->launch(grid => [], block => 1, @args) },             qr/grid must have 1 to 3 sizes/;
     like dies { $axpy->launch(grid => {}, block => 1, @args) }, qr/grid must be a number or an array reference/;
     like dies { $axpy->launch(grid => 1, block => 1, shared => -1, @args) }, qr/Invalid shared memory size: -1/;
-    like dies { $axpy->launch(grid => 1, block => 1, stream => 1, @args) },  qr/Unknown launch option: stream/;
+    like dies { $axpy->launch(grid => 1, block => 1, stream => 1, @args) },
+        qr/stream must be a CUDA::DriverAPI::Stream/;
+    like dies { $axpy->launch(grid => 1, block => 1, queue => 1, @args) }, qr/Unknown launch option: queue/;
     like dies { $axpy->launch(grid => 1, block => 2048, @args) },
         qr/CUDA error at LaunchKernel: CUDA_ERROR_INVALID_VALUE/, 'the driver checks the limits';
 };

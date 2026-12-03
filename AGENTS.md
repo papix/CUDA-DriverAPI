@@ -20,11 +20,18 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   `minil.toml` or the POD, then `minil build`. Minilla does not copy dotfiles
   into its build directory, so author-test config lives in `xt/` (e.g.
   `xt/perlcriticrc`).
-- Everything runs on the legacy default stream: kernel launches and `fill` are
-  async and ordered before the synchronous copies. The XS resolves driver
-  functions with `CU_GET_PROC_ADDRESS_LEGACY_STREAM` for this. Do not define
-  `CUDA_API_PER_THREAD_DEFAULT_STREAM` or launch on other streams without
-  adding explicit synchronization.
+- Work without a stream runs on the legacy default stream: kernel launches,
+  `fill` and device copies are async and ordered before the synchronous
+  copies from and to Perl data. The XS resolves driver functions with
+  `CU_GET_PROC_ADDRESS_LEGACY_STREAM` for this; never define
+  `CUDA_API_PER_THREAD_DEFAULT_STREAM`. Streams are created blocking (they
+  synchronize with the legacy stream) unless `non_blocking`, so reads without
+  a stream still see their results.
+- Lifetime with streams: `cuMemFree` and `_host_free` (which synchronizes the
+  context first) wait for queued work, so freeing a buffer or host buffer that
+  a stream still uses is safe. Do not switch to stream-ordered frees
+  (`cuMemFreeAsync`) without tracking the streams that use each buffer:
+  non-blocking streams are not ordered with the legacy stream.
 - All objects for a device share its primary context, so a sticky kernel error
   breaks every object in the process.
 - libcuda is never linked: call driver functions as `CU(cuName)(...)` and add
