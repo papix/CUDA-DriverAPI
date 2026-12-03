@@ -40,9 +40,9 @@ sub launch ($self, %args) {
     my $stream = $device->_stream_handle($args{stream});
 
     # Host buffers the graph copies from or to wait for it before host access.
-    $_->_prepare_pending($stream) for @{ $self->{copied} };
+    my @pending = map { [ $_, $_->_pending_event($stream) ] } @{ $self->{copied} };
     CUDA::DriverAPI::_graph_launch($device->_context, $self->{handles}[1], $stream);
-    $_->_mark_pending($stream) for @{ $self->{copied} };
+    $_->[0]->_record_pending($stream, $_->[1]) for @pending;
 
     return $self;
 }

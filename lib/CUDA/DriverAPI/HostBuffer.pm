@@ -40,32 +40,37 @@ sub _device ($self) {
 # error does not skip the wait next time.
 sub _ready ($self) {
     my $device = $self->_device;
+    return $device unless %{ $self->{waiting} // {} };
+    CUDA::DriverAPI::Graph::_refuse('Waiting for a copy of a host buffer');
     for my $handle (sort keys %{ $self->{waiting} }) {
-        CUDA::DriverAPI::_event_synchronize($device->_context, $self->{events}{$handle}{handle});
-        delete $self->{waiting}{$handle};
+        CUDA::DriverAPI::_event_synchronize($device->_context, $self->{waiting}{$handle}{handle});
+        delete $self->{waiting}{$handle};    # and its event, so they do not pile up
     }
     return $device;
 }
 
 # Asynchronous copies from or to this memory record an event on their stream
-# (one event per stream, so copies on several streams are all waited for).
-# _prepare_pending runs before the copy is queued, so that nothing can fail
-# after it; _mark_pending records the event once it is queued. During a
-# capture nothing runs yet: the buffer is noted for Graph->launch instead.
-sub _prepare_pending ($self, $handle) {
+# (one per stream, so copies on several streams are all waited for).
+# _pending_event runs before the copy is queued and does everything that can
+# fail; _record_pending runs after it. During a capture nothing runs yet: the
+# buffer is noted for Graph->launch instead.
+sub _pending_event ($self, $handle) {
     return if $CUDA::DriverAPI::Graph::KEEP;
-    $self->{events}{$handle} //= $self->_device->event(timing => 0);
-    return;
+    my $device = $self->_device;
+    return [ $device->_context, $self->{waiting}{$handle} // $device->event(timing => 0) ];
 }
 
-sub _mark_pending ($self, $handle) {
-    if ($CUDA::DriverAPI::Graph::KEEP) {
+sub _record_pending ($self, $handle, $pending) {
+    unless ($pending) {
         $CUDA::DriverAPI::Graph::COPIED->{ refaddr $self } = $self if $CUDA::DriverAPI::Graph::COPIED;
         return;
     }
-    $self->_prepare_pending($handle);
-    CUDA::DriverAPI::_event_record($self->_device->_context, $self->{events}{$handle}{handle}, $handle);
-    $self->{waiting}{$handle} = true;
+    my ($ctx, $event) = @$pending;
+
+    # Waiting before the record succeeded is harmless: an event never
+    # recorded counts as completed.
+    $self->{waiting}{$handle} = $event;
+    CUDA::DriverAPI::_event_record($ctx, $event->{handle}, $handle);
     return;
 }
 

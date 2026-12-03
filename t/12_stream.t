@@ -268,6 +268,19 @@ subtest 'host buffers wait for copies still using them' => sub {
     $other->copy_from($pair, stream => $fast);    # upload on another stream, queued last
     is unpack('l', $pair->read), 33, 'the read waited for the slow stream too';
     ok $stream->is_done;
+    is $pair->{waiting}, {}, 'no events are kept once waited for';
+
+    like dies { $data->copy_to($pair, size => 0, stream => 'x') }, qr/stream must be a CUDA::DriverAPI::Stream/,
+        'an empty copy still checks its stream';
+
+    $data->copy_to($pair, stream => $stream);
+    like dies {
+        $stream->capture(sub { $pair->read })
+    }, qr/Waiting for a copy of a host buffer is not allowed during a capture/;
+    $pair->read;    # waits outside the capture
+    ok lives {
+        $stream->capture(sub { $pair->read })
+    }, 'nothing to wait for: host access is fine';
 };
 
 subtest 'release and destroy' => sub {

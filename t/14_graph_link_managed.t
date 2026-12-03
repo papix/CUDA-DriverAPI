@@ -227,6 +227,7 @@ CUDA
     like dies { $dev->link_code([]) },                               qr/link_code takes an array reference of inputs/;
     like dies { $dev->link_code(['x']) },                            qr/Link input 0 must be a hash reference/;
     like dies { $dev->link_code([ { ptx => 'a', cubin => 'b' } ]) }, qr/Link input 0 needs exactly one of/;
+    like dies { $dev->link_code([ { ptx => '' } ]) },                qr/Link input 0 is empty/;
     like dies { $dev->link_code([ { file => "$file.txt" } ]) },      qr/No such file/;
     like dies { $dev->link_code([ { source => 'x', arch => 1 } ]) }, qr/Unknown key in link input 0: arch/;
 };

@@ -66,8 +66,8 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   refused. Every method that queues device work gets its stream handle from
   `Device::_queue($stream, @objects_used)`, which does both; copies from Perl
   data must refuse to run during a capture (their staging memory is gone when
-  the call returns). Async copies with a host buffer call `_mark_pending`, so
-  host access waits for them.
+  the call returns). Async copies with a host buffer call `_pending_event` before
+  and `_record_pending` after queuing, so host access waits for them.
 - Versions are semantic versions in dotted form (`v0.0.1`; the maintainer's
   decision, 2026-12): every module's `$VERSION` is the same string, and
   `minil release` bumps them all. Never switch to decimal versions (`0.02`):

@@ -148,6 +148,7 @@ sub link_code ($self, $inputs, %args) {
             push @entries, [ $LINK_INPUT{$type}, $input->{file}, $input->{file}, 1 ];
         }
         else {
+            Carp::croak("Link input $i is empty") unless length $input->{ $kinds[0] };
             push @entries, [ $LINK_INPUT{ $kinds[0] }, $input->{ $kinds[0] }, $input->{name} // "input$i", 0 ];
         }
     }
@@ -352,15 +353,10 @@ sub _constant ($table, $what, $name) {
 # Writes the initial data of a new buffer, freeing the buffer at once if that
 # fails instead of leaving it to the caller's garbage.
 sub _initialize ($buffer, $data) {
-    my $error;
-    try {
-        $buffer->write($data);
-    }
-    catch ($e) {
-        $error = $e;
-    }
-    return unless defined $error;
-    $buffer->free;
+    my $written = eval { $buffer->write($data); 1 };
+    return if $written;
+    my $error = $@;
+    eval { $buffer->free; 1 } or undef;    # report the write error, not a failure to free
     die $error;
 }
 

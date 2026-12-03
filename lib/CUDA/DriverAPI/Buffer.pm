@@ -74,7 +74,6 @@ sub copy_from ($self, $src, %args) {
     my $size   = CUDA::DriverAPI::Device::_size($args{size} // $src->size, 'size');
     $self->_check_range(0, $size);
     Carp::croak("Copy of $size bytes exceeds the source of " . $src->size . " bytes") if $size > $src->size;
-    return $self unless $size;
 
     if ($src->isa(__PACKAGE__)) {
         my $from = $src->_kernel_ptr($device);
@@ -82,16 +81,17 @@ sub copy_from ($self, $src, %args) {
         # The driver does not define copies between overlapping ranges
         # (easy to ask for with slices of one buffer).
         Carp::croak("The source and target of the copy overlap")
-            if $from < $self->{ptr} + $size && $self->{ptr} < $from + $size;
-        CUDA::DriverAPI::_copy_d2d($device->_context, $self->{ptr}, $from, $size,
-            $device->_queue($args{stream}, $self, $src));
+            if $size && $from < $self->{ptr} + $size && $self->{ptr} < $from + $size;
+        my $stream = $device->_queue($args{stream}, $self, $src);
+        CUDA::DriverAPI::_copy_d2d($device->_context, $self->{ptr}, $from, $size, $stream) if $size;
     }
     else {
         my $host   = $src->_host_ptr($device);
         my $stream = $device->_queue($args{stream}, $self, $src);
-        $src->_prepare_pending($stream);
+        return $self unless $size;
+        my $pending = $src->_pending_event($stream);
         CUDA::DriverAPI::_copy_h2d_async($device->_context, $self->{ptr}, $host, $size, $stream);
-        $src->_mark_pending($stream);
+        $src->_record_pending($stream, $pending);
     }
     return $self;
 }
@@ -109,12 +109,12 @@ sub copy_to ($self, $dst, %args) {
     my $size   = CUDA::DriverAPI::Device::_size($args{size} // $self->{size}, 'size');
     $self->_check_range(0, $size);
     $dst->_check_range(0, $size);
-    return $self unless $size;
     my $host   = $dst->_host_ptr($device);
     my $stream = $device->_queue($args{stream}, $self, $dst);
-    $dst->_prepare_pending($stream);
+    return $self unless $size;
+    my $pending = $dst->_pending_event($stream);
     CUDA::DriverAPI::_copy_d2h_async($device->_context, $host, $self->{ptr}, $size, $stream);
-    $dst->_mark_pending($stream);
+    $dst->_record_pending($stream, $pending);
     return $self;
 }
 
