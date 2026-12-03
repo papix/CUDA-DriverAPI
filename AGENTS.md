@@ -62,7 +62,8 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   caller's line.
 - Graphs replay raw pointers: while `Stream->capture` runs,
   `$CUDA::DriverAPI::Graph::KEEP` collects the objects that captured work uses
-  (`Graph::_keep` in kernel launches, fills and copies) so the graph keeps them
-  alive. New methods that queue device work must call it, and copies from Perl
-  data must refuse to run during a capture (their staging memory is gone when
-  the call returns).
+  (`Graph::_keep` in kernel launches, fills, copies and event records, once per
+  object) so the graph keeps them alive, and `Device::_stream_handle` refuses
+  other streams. New methods that queue device work must call `_keep`, and
+  copies from Perl data must refuse to run during a capture (their staging
+  memory is gone when the call returns).

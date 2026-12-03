@@ -26,6 +26,7 @@ sub is_done ($self) {
 }
 
 sub wait_for ($self, $event) {
+    CUDA::DriverAPI::Graph::_keep($event) if $CUDA::DriverAPI::Graph::KEEP;
     my $device = $self->_device;
     CUDA::DriverAPI::_stream_wait_event($device->_context, $self->{handle}, _event_handle($event, $device));
     return $self;
@@ -42,12 +43,14 @@ sub capture ($self, $code) {
     Carp::croak("Expected a code reference") unless ref $code eq 'CODE';
     my $device = $self->_device;
     my $ctx    = $device->_context;
-    my @keep;
+    Carp::croak("A capture is already running; captures cannot nest") if $CUDA::DriverAPI::Graph::KEEP;
+    my %keep;
 
     CUDA::DriverAPI::_stream_begin_capture($ctx, $self->{handle});
     my $error;
     try {
-        local $CUDA::DriverAPI::Graph::KEEP = \@keep;
+        local $CUDA::DriverAPI::Graph::KEEP           = \%keep;
+        local $CUDA::DriverAPI::Graph::CAPTURE_STREAM = $self->{handle};
         $device->with_stream($self, $code);
     }
     catch ($e) {
@@ -77,8 +80,11 @@ sub capture ($self, $code) {
     }
     my $handles = [ $graph, $exec ];
     my $key     = "graph:$exec";
-    return CUDA::DriverAPI::Graph->_new($device, $handles, $key,
-        $device->_own_resource($key, \&CUDA::DriverAPI::Graph::_destroy_handles, $handles), \@keep);
+    return CUDA::DriverAPI::Graph->_new(
+        $device, $handles, $key,
+        $device->_own_resource($key, \&CUDA::DriverAPI::Graph::_destroy_handles, $handles),
+        [ values %keep ]
+    );
 }
 
 sub release ($self) {
@@ -183,9 +189,10 @@ a L<CUDA::DriverAPI::Graph> that replays them. Nothing runs during the
 capture.
 
 Inside the code, use buffers, host buffers and kernels created beforehand.
-Allocating, freeing, synchronizing and copying from or to Perl data are not
-allowed (they croak); use C<copy_from> and C<copy_to> with a
-L<CUDA::DriverAPI::HostBuffer> instead. If the code dies, the capture is
+Allocating, freeing, synchronizing, copying from or to Perl data, queuing
+work on another stream, launching a graph and starting another capture are
+not allowed (they croak); use C<copy_from> and C<copy_to> with a
+L<CUDA::DriverAPI::HostBuffer> for data. If the code dies, the capture is
 discarded and the error rethrown.
 
 =item C<< $stream->priority >>

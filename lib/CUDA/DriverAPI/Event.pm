@@ -13,6 +13,7 @@ sub device ($self) { return $self->{device} // Carp::croak("The event has alread
 sub timing ($self) { return $self->{timing} }
 
 sub record ($self, $stream = undef) {
+    CUDA::DriverAPI::Graph::_keep($self) if $CUDA::DriverAPI::Graph::KEEP;
     my $device = $self->_device;
     CUDA::DriverAPI::_event_record($device->_context, $self->{handle}, $device->_stream_handle($stream));
     $self->{recorded} = true;

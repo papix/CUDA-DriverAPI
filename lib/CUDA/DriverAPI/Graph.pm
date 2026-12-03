@@ -5,9 +5,14 @@ use Carp ();
 our $VERSION = "0.02";
 
 # While a stream captures, the objects that captured work uses (programs,
-# buffers, host buffers) are collected here, so that the graph can keep them
-# alive: a graph replays raw pointers and functions.
+# buffers, host buffers, events, graphs) are collected here by address, so
+# that the graph can keep them alive: a graph replays raw pointers and
+# functions.
 our $KEEP;
+
+# The handle of the stream being captured: work queued elsewhere during a
+# capture would run at once instead of being recorded.
+our $CAPTURE_STREAM;
 
 # Created by CUDA::DriverAPI::Stream->capture.
 sub _new ($class, $device, $handles, $key, $token, $keep) {
@@ -20,6 +25,7 @@ sub launch ($self, %args) {
     CUDA::DriverAPI::Device::_check_keys(\%args, qw(stream));
     my $device = $self->_device;
     $_->_device for grep { $_->can('_device') } @{ $self->{keep} };    # nothing it uses has been released
+    Carp::croak("A graph cannot be launched during a capture") if $KEEP;
     CUDA::DriverAPI::_graph_launch($device->_context, $self->{handles}[1], $device->_stream_handle($args{stream}));
     return $self;
 }
@@ -47,7 +53,8 @@ sub _device ($self) {
 
 # Remembers objects used by work queued during a capture.
 sub _keep (@objects) {
-    push @$KEEP, grep { blessed $_ } @objects if $KEEP;
+    return unless $KEEP;
+    $KEEP->{ refaddr $_ } = $_ for grep { blessed $_ } @objects;
     return;
 }
 

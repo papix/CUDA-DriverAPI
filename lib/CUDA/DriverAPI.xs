@@ -1029,6 +1029,11 @@ PPCODE:
     SV *info;
     SSize_t n = av_count(inputs);
     SSize_t i;
+    CUjitInputType *types;
+    const char **datas;
+    STRLEN *lengths;
+    const char **names;
+    int *files;
 
     Newxz(info_log, LOG_SIZE, char);
     SAVEFREEPV(info_log);
@@ -1045,24 +1050,41 @@ PPCODE:
     options[4] = CU_JIT_LOG_VERBOSE;
     values[4] = (void *)(uintptr_t)0;
 
-    /* Read every input first: nothing may croak while the link state lives. */
+    /* Read and convert every input first: nothing may croak while the link
+     * state lives, or it would leak. */
+    Newxz(types, n ? n : 1, CUjitInputType);
+    SAVEFREEPV(types);
+    Newxz(datas, n ? n : 1, const char *);
+    SAVEFREEPV(datas);
+    Newxz(lengths, n ? n : 1, STRLEN);
+    SAVEFREEPV(lengths);
+    Newxz(names, n ? n : 1, const char *);
+    SAVEFREEPV(names);
+    Newxz(files, n ? n : 1, int);
+    SAVEFREEPV(files);
     for (i = 0; i < n; i++) {
         SV **entry = av_fetch(inputs, i, FALSE);
+        AV *av;
+
         if (!entry || !SvROK(*entry) || SvTYPE(SvRV(*entry)) != SVt_PVAV || av_count((AV *)SvRV(*entry)) != 4) {
             croak("Invalid link input %d", (int)i);
         }
+        av = (AV *)SvRV(*entry);
+        types[i] = (CUjitInputType)SvIV(*av_fetch(av, 0, FALSE));
+        datas[i] = SvPVbyte(*av_fetch(av, 1, FALSE), lengths[i]);
+        names[i] = SvPVbyte_nolen(*av_fetch(av, 2, FALSE));
+        files[i] = SvTRUE(*av_fetch(av, 3, FALSE)) ? 1 : 0;
     }
 
     SET_CONTEXT(ctx);
     CHECK_CU(CU(cuLinkCreate)(5, options, values, &state), "LinkCreate");
     for (i = 0; i < n && err == CUDA_SUCCESS; i++) {
-        AV *entry = (AV *)SvRV(*av_fetch(inputs, i, FALSE));
-        CUjitInputType type = (CUjitInputType)SvIV(*av_fetch(entry, 0, FALSE));
-        STRLEN len;
-        const char *data = SvPVbyte(*av_fetch(entry, 1, FALSE), len);
-        const char *name = SvPV_nolen(*av_fetch(entry, 2, FALSE));
+        CUjitInputType type = types[i];
+        STRLEN len = lengths[i];
+        const char *data = datas[i];
+        const char *name = names[i];
 
-        if (SvTRUE(*av_fetch(entry, 3, FALSE))) {
+        if (files[i]) {
             stage = "LinkAddFile";
             err = CU(cuLinkAddFile)(state, type, data, 0, NULL, NULL);
         }

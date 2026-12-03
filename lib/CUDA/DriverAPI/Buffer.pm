@@ -28,12 +28,12 @@ sub slice ($self, $offset, $size = undef) {
 
 sub fill ($self, $value = 0, %args) {
     CUDA::DriverAPI::Memory::_check_keys(\%args, qw(type stream));
-    CUDA::DriverAPI::Graph::_keep($self);
 
     unless (exists $args{type}) {
         Carp::croak("Invalid byte: " . ($value // 'undef'))
             unless defined $value && $value =~ /\A[0-9]+\z/ && $value <= 255;
         my $device = $self->_device;
+        CUDA::DriverAPI::Graph::_keep($self);
         CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, $value, $self->{size},
             $device->_stream_handle($args{stream}))
             if $self->{size};
@@ -53,6 +53,7 @@ sub fill ($self, $value = 0, %args) {
     my $device = $self->_device;
     my $stream = $device->_stream_handle($args{stream});
     return $self unless $self->{size};
+    CUDA::DriverAPI::Graph::_keep($self);
 
     if ($width == 1) {
         CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, ord $bytes, $self->{size}, $stream);
@@ -67,7 +68,6 @@ sub fill ($self, $value = 0, %args) {
 
 sub copy_from ($self, $src, %args) {
     CUDA::DriverAPI::Memory::_check_keys(\%args, qw(size stream));
-    CUDA::DriverAPI::Graph::_keep($self, $src);
     Carp::croak("copy_from takes a CUDA::DriverAPI::Buffer or CUDA::DriverAPI::HostBuffer")
         unless blessed $src && $src->isa('CUDA::DriverAPI::Memory');
     my $device = $self->_device;
@@ -84,9 +84,11 @@ sub copy_from ($self, $src, %args) {
         # (easy to ask for with slices of one buffer).
         Carp::croak("The source and target of the copy overlap")
             if $from < $self->{ptr} + $size && $self->{ptr} < $from + $size;
+        CUDA::DriverAPI::Graph::_keep($self, $src);
         CUDA::DriverAPI::_copy_d2d($device->_context, $self->{ptr}, $from, $size, $stream);
     }
     else {
+        CUDA::DriverAPI::Graph::_keep($self, $src);
         CUDA::DriverAPI::_copy_h2d_async($device->_context, $self->{ptr}, $src->_host_ptr($device), $size, $stream);
     }
     return $self;
@@ -94,7 +96,6 @@ sub copy_from ($self, $src, %args) {
 
 sub copy_to ($self, $dst, %args) {
     CUDA::DriverAPI::Memory::_check_keys(\%args, qw(size stream));
-    CUDA::DriverAPI::Graph::_keep($self, $dst);
     if (blessed $dst && $dst->isa(__PACKAGE__)) {
         $dst->copy_from($self, %args);
         return $self;
@@ -106,6 +107,7 @@ sub copy_to ($self, $dst, %args) {
     my $size   = CUDA::DriverAPI::Device::_size($args{size} // $self->{size}, 'size');
     $self->_check_range(0, $size);
     $dst->_check_range(0, $size);
+    CUDA::DriverAPI::Graph::_keep($self, $dst);
     CUDA::DriverAPI::_copy_d2h_async($device->_context, $dst->_host_ptr($device),
         $self->{ptr}, $size, $device->_stream_handle($args{stream}))
         if $size;

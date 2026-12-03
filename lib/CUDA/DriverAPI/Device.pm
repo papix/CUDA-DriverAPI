@@ -103,7 +103,7 @@ sub managed_buffer ($self, %args) {
     $size = _size($size // CUDA::DriverAPI::_byte_length($data), 'buffer size');
     my $ptr = CUDA::DriverAPI::_managed_alloc($self->_context, $size == 0 ? 1 : $size);
     $self->{allocations}{$ptr} = $size;    # freed with cuMemFree like other buffers
-    my $buffer = CUDA::DriverAPI::Buffer->_new($self, $ptr, $size, token => $self->_own($ptr), managed => true);
+    my $buffer = CUDA::DriverAPI::Buffer->_new($self, $ptr, $size, token => $self->_own($ptr));
     $buffer->write($data) if defined $data;
     return $buffer;
 }
@@ -120,6 +120,13 @@ sub link_code ($self, $inputs, %args) {
     for my $i (0 .. $#$inputs) {
         my $input = $inputs->[$i];
         Carp::croak("Link input $i must be a hash reference") unless ref $input eq 'HASH';
+        my @kinds = grep { defined $input->{$_} } qw(source file), sort keys %LINK_INPUT;
+        Carp::croak("Link input $i needs exactly one of source, file, " . join(', ', sort keys %LINK_INPUT))
+            unless @kinds == 1;
+        my %allowed = (name => 1, $kinds[0] => 1, $kinds[0] eq 'source' ? (options => 1) : ());
+        my @unknown = sort grep { !$allowed{$_} } keys %$input;
+        Carp::croak("Unknown key in link input $i: @unknown") if @unknown;
+
         if (defined $input->{source}) {
             my ($image, $log) = $self->_compile_relocatable($input);
             push @logs, $log if length $log;
@@ -132,16 +139,12 @@ sub link_code ($self, $inputs, %args) {
         elsif (defined $input->{file}) {
             Carp::croak("No such file: $input->{file}") unless -f $input->{file};
             my ($ext) = $input->{file} =~ /\.(\w+)\z/;
-            my $type = $LINK_EXTENSION{ $ext // '' }
+            my $type = $LINK_EXTENSION{ lc($ext // '') }
                 // Carp::croak("Cannot tell the type of $input->{file} (expected .ptx, .cubin, .fatbin, .o or .a)");
             push @entries, [ $LINK_INPUT{$type}, $input->{file}, $input->{file}, 1 ];
         }
         else {
-            my @types   = grep      { defined $input->{$_} } sort keys %LINK_INPUT;
-            my @unknown = sort grep { !exists $LINK_INPUT{$_} && $_ ne 'name' } keys %$input;
-            Carp::croak("Link input $i needs exactly one of source, file, " . join(', ', sort keys %LINK_INPUT))
-                unless @types == 1 && !@unknown;
-            push @entries, [ $LINK_INPUT{ $types[0] }, $input->{ $types[0] }, $input->{name} // "input$i", 0 ];
+            push @entries, [ $LINK_INPUT{ $kinds[0] }, $input->{ $kinds[0] }, $input->{name} // "input$i", 0 ];
         }
     }
 
@@ -402,6 +405,13 @@ sub _release_resource ($self, $key, $token) {
 # The stream handle for a kernel launch, copy or fill: the given stream, the
 # current one (with_stream), or 0 for the legacy default stream.
 sub _stream_handle ($self, $stream) {
+    my $handle = _resolve_stream($self, $stream);
+    Carp::croak("During a capture, work must go to the capturing stream")
+        if defined $CUDA::DriverAPI::Graph::CAPTURE_STREAM && $handle != $CUDA::DriverAPI::Graph::CAPTURE_STREAM;
+    return $handle;
+}
+
+sub _resolve_stream ($self, $stream) {
     $stream //= $CURRENT_STREAM{ $self->{ordinal} } // return 0;
     Carp::croak("stream must be a CUDA::DriverAPI::Stream")
         unless blessed $stream && $stream->isa('CUDA::DriverAPI::Stream');

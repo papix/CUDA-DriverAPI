@@ -96,7 +96,42 @@ subtest 'invalid work during a capture' => sub {
     like dies {
         $stream->capture(sub { $dev->buffer(size => 4) })
     }, qr/CUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED/, 'allocating is not allowed';
+    my $other = $dev->stream;
+    like dies {
+        $stream->capture(sub { $data->fill(0, stream => $other) })
+    }, qr/During a capture, work must go to the capturing stream/, 'work on another stream would run at once';
+    like dies {
+        $stream->capture(
+            sub {
+                $other->capture(sub { });
+            }
+        )
+    }, qr/A capture is already running; captures cannot nest/;
     ok lives { $data->fill(0, stream => $stream); $stream->synchronize }, 'the stream is usable afterwards';
+};
+
+subtest 'events inside a capture are kept, each object once' => sub {
+    my $stream = $dev->stream;
+    my $data   = $dev->buffer(size => 4 * $n)->fill(0);
+    my $graph  = do {
+        my $event = $dev->event(timing => 0);
+        $stream->capture(
+            sub {
+                $add->launch(%all, args => [ $data, $n, 1 ]);
+                $event->record;
+                $add->launch(%all, args => [ $data, $n, 1 ]);
+            }
+        );
+    };
+    ok lives { $graph->launch(stream => $stream); $stream->synchronize }, 'the event outlived its variable';
+    is $data->read_array(type => 'i32', dims => [1]), [2];
+    my %kept;
+    $kept{ ref $_ }++ for @{ $graph->{keep} };
+    is \%kept, { 'CUDA::DriverAPI::Event' => 1, 'CUDA::DriverAPI::Buffer' => 1, 'CUDA::DriverAPI::Program' => 1 };
+
+    like dies {
+        $stream->capture(sub { $graph->launch })
+    }, qr/A graph cannot be launched during a capture/;
 };
 
 subtest 'release and destroy' => sub {
@@ -155,7 +190,7 @@ CUDA
     like dies { $dev->link_code(['x']) },                            qr/Link input 0 must be a hash reference/;
     like dies { $dev->link_code([ { ptx => 'a', cubin => 'b' } ]) }, qr/Link input 0 needs exactly one of/;
     like dies { $dev->link_code([ { file => "$file.txt" } ]) },      qr/No such file/;
-    like dies { $dev->link_code([ { source => 'x', arch => 1 } ]) }, qr/Unknown link input key: arch/;
+    like dies { $dev->link_code([ { source => 'x', arch => 1 } ]) }, qr/Unknown key in link input 0: arch/;
 };
 
 subtest 'managed memory' => sub {
