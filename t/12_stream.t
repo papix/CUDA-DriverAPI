@@ -268,7 +268,16 @@ subtest 'host buffers wait for copies still using them' => sub {
     $other->copy_from($pair, stream => $fast);    # upload on another stream, queued last
     is unpack('l', $pair->read), 33, 'the read waited for the slow stream too';
     ok $stream->is_done;
-    is $pair->{waiting}, {}, 'no events are kept once waited for';
+    is [ keys %{ $pair->{waiting}{write} } ], [], 'no events are kept once waited for';
+
+    # A copy that only reads a host buffer makes host writes wait, not reads.
+    $slow_set->launch(%one, args => [ $data, 1, $cycles ], stream => $stream);
+    $data->copy_from($pair, stream => $stream);
+    is unpack('l', $pair->read), 33, 'a read does not wait for an upload';
+    ok !$stream->is_done, 'the upload is still queued';
+    $pair->write(pack('l', 44));
+    ok $stream->is_done, 'a write waited for it';
+    is unpack('l', $data->read), 33;
 
     like dies { $data->copy_to($pair, size => 0, stream => 'x') }, qr/stream must be a CUDA::DriverAPI::Stream/,
         'an empty copy still checks its stream';

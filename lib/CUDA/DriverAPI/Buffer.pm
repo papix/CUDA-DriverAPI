@@ -89,7 +89,7 @@ sub copy_from ($self, $src, %args) {
         my $host   = $src->_host_ptr($device);
         my $stream = $device->_queue($args{stream}, $self, $src);
         return $self unless $size;
-        my $pending = $src->_pending_event($stream);
+        my $pending = $src->_pending_event($stream, 'read');
         CUDA::DriverAPI::_copy_h2d_async($device->_context, $self->{ptr}, $host, $size, $stream);
         $src->_record_pending($stream, $pending);
     }
@@ -112,7 +112,7 @@ sub copy_to ($self, $dst, %args) {
     my $host   = $dst->_host_ptr($device);
     my $stream = $device->_queue($args{stream}, $self, $dst);
     return $self unless $size;
-    my $pending = $dst->_pending_event($stream);
+    my $pending = $dst->_pending_event($stream, 'write');
     CUDA::DriverAPI::_copy_d2h_async($device->_context, $host, $self->{ptr}, $size, $stream);
     $dst->_record_pending($stream, $pending);
     return $self;

@@ -172,8 +172,14 @@ sub _launch ($self, $config, $values, $stream, $cooperative = false) {
     }
 
     CUDA::DriverAPI::_launch(
-        $device->_context, $self->{function}, \@packed, $config,
-        $device->_queue($stream, $self->{program}, map { ref $_ eq 'ARRAY' ? @$_ : $_ } @$values),
+        $device->_context,
+        $self->{function},
+        \@packed,
+        $config,
+        $device->_queue(
+            $stream,
+            $CUDA::DriverAPI::Graph::KEEP ? ($self->{program}, map { ref $_ eq 'ARRAY' ? @$_ : $_ } @$values) : ()
+        ),
         $cooperative ? 1 : 0
     );
     return;
