@@ -52,6 +52,9 @@ Revision history for Perl extension CUDA-DriverAPI
     - Tests use Test2::V0 and skip when no CUDA device is available
     - Add Perl::Critic author test
     - Replace Travis CI with GitHub Actions
+    - Fix driver calls with CUDA 13 headers: resolve every entry point at its
+      CUDA 12.0 ABI (cuCtxSynchronize was called through the 13.0 variant
+      that takes a context, with no argument)
 
 0.01 2013-11-22 (not released to CPAN)
 
