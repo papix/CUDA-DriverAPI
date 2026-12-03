@@ -54,7 +54,9 @@ surrounding style and `.editorconfig`.
 | `lib/CUDA/DriverAPI.xs` | Driver API and NVRTC calls, array conversion |
 | `lib/CUDA/DriverAPI.pm` | Class methods (`device`, versions) and the main POD |
 | `lib/CUDA/DriverAPI/Device.pm` | Primary context, allocation and code loading, `destroy` |
-| `lib/CUDA/DriverAPI/Buffer.pm`, `Program.pm`, `Kernel.pm` | Device memory, loaded code, kernel launches and argument packing |
+| `lib/CUDA/DriverAPI/Memory.pm`, `Buffer.pm`, `HostBuffer.pm` | Shared byte and array access; device memory; pinned host memory |
+| `lib/CUDA/DriverAPI/Stream.pm`, `Event.pm` | Streams (and `with_stream` in `Device.pm`), events |
+| `lib/CUDA/DriverAPI/Program.pm`, `Kernel.pm` | Loaded code, kernel launches and argument packing |
 | `lib/CUDA/DriverAPI/Error.pm` | Exception objects for driver and NVRTC errors |
 | `builder/MyBuilder.pm` | Finds the CUDA Toolkit and links `libnvrtc` (`libcuda` is loaded at run time) |
 | `t/` | Tests; `t/ptx/*.ptx` are built from the `.cu` next to them |

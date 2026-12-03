@@ -57,6 +57,16 @@ The objects are:
     Device memory, freed automatically, with conversion from and to Perl arrays
     and [PDL](https://metacpan.org/pod/PDL) ndarrays.
 
+- [CUDA::DriverAPI::HostBuffer](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AHostBuffer)
+
+    Page-locked host memory for asynchronous copies.
+
+- [CUDA::DriverAPI::Stream](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AStream), [CUDA::DriverAPI::Event](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AEvent)
+
+    Queues of device work that may overlap, and markers in them for ordering and
+    timing. Without a stream, everything runs in order on the legacy default
+    stream.
+
 - [CUDA::DriverAPI::Program](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AProgram)
 
     Compiled or loaded code.
@@ -102,6 +112,11 @@ they are copied without any conversion. For 1024x1024 f32 on an RTX 4070,
 `write_array` takes about 0.25 ms with an ndarray against 2.3 ms with a
 nested array, and `read_array` into an ndarray 0.4 ms against 4.5 ms.
 - Use `fill` instead of writing a string of zeros to initialize output buffers.
+- To overlap copies with kernels, stage data in a
+[CUDA::DriverAPI::HostBuffer](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AHostBuffer) and copy it with `copy_from`/`copy_to` on
+[streams](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AStream); copies from Perl strings and arrays wait
+for the driver to take or return the data. Time GPU work with events rather
+than with the wall clock.
 - Look kernels up once and reuse them (`configure` returns a reusable
 launcher), rather than calling `kernel` before every launch.
 - NVRTC takes a noticeable time on the first compile. Save `$program->image`

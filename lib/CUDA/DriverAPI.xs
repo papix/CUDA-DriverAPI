@@ -40,7 +40,13 @@ extern "C" {
     X(cuCtxSetCurrent) X(cuCtxSynchronize) X(cuGetErrorName) X(cuGetErrorString) \
     X(cuMemAlloc) X(cuMemFree) X(cuMemcpyHtoD) X(cuMemcpyDtoH) X(cuMemsetD8Async) \
     X(cuLibraryLoadFromFile) X(cuLibraryLoadData) X(cuLibraryUnload)             \
-    X(cuLibraryGetKernel) X(cuKernelGetFunction) X(cuLaunchKernel)
+    X(cuLibraryGetKernel) X(cuKernelGetFunction) X(cuLaunchKernel)              \
+    X(cuMemcpyHtoDAsync) X(cuMemcpyDtoHAsync) X(cuMemcpyDtoDAsync)              \
+    X(cuMemAllocHost) X(cuMemFreeHost)                                          \
+    X(cuStreamCreateWithPriority) X(cuStreamDestroy) X(cuStreamSynchronize)     \
+    X(cuStreamQuery) X(cuStreamWaitEvent) X(cuCtxGetStreamPriorityRange)        \
+    X(cuEventCreate) X(cuEventDestroy) X(cuEventRecord) X(cuEventSynchronize)   \
+    X(cuEventQuery) X(cuEventElapsedTime)
 
 #define CU_DECLARE(name) static __typeof__(&name) p_##name;
 CU_FUNCTIONS(CU_DECLARE)
@@ -248,6 +254,36 @@ new_buffer(pTHX_ size_t len)
         load_driver(aTHX);                                                               \
         CHECK_CU(CU(cuCtxSetCurrent)(INT2PTR(CUcontext, SvIV(ctx_sv))), "CtxSetCurrent"); \
     } while (0)
+
+/* Streams travel through Perl as UVs; 0 is the legacy default stream. */
+#define STREAM(uv) INT2PTR(CUstream, (uv))
+
+/* Copies between Perl-owned (pageable) host memory and the device. On the
+ * legacy default stream the synchronous calls are used. On another stream an
+ * upload returns once the driver has staged the data, so the source may be
+ * freed at once, and a download waits for that stream before returning. */
+static void
+copy_h2d(pTHX_ CUdeviceptr dst, const void *src, size_t bytes, CUstream stream)
+{
+    if (stream) {
+        CHECK_CU(CU(cuMemcpyHtoDAsync)(dst, src, bytes, stream), "MemcpyHtoDAsync");
+    }
+    else {
+        CHECK_CU(CU(cuMemcpyHtoD)(dst, src, bytes), "MemcpyHtoD");
+    }
+}
+
+static void
+copy_d2h(pTHX_ void *dst, CUdeviceptr src, size_t bytes, CUstream stream)
+{
+    if (stream) {
+        CHECK_CU(CU(cuMemcpyDtoHAsync)(dst, src, bytes, stream), "MemcpyDtoHAsync");
+        CHECK_CU(CU(cuStreamSynchronize)(stream), "StreamSynchronize");
+    }
+    else {
+        CHECK_CU(CU(cuMemcpyDtoH)(dst, src, bytes), "MemcpyDtoH");
+    }
+}
 
 /* Croaks with the same message as the Perl side when a transfer would run past
  * the end of a tracked allocation. */
@@ -738,16 +774,245 @@ OUTPUT:
     RETVAL
 
 void
-_memset(SV *ctx, SV *dev_ptr, unsigned int byte, UV size)
+_memset(SV *ctx, SV *dev_ptr, unsigned int byte, UV size, UV stream)
 CODE:
 {
-    /* Ordered on the legacy default stream like kernel launches. */
+    /* Asynchronous, like kernel launches; stream 0 is the legacy default stream. */
     SET_CONTEXT(ctx);
-    CHECK_CU(CU(cuMemsetD8Async)((CUdeviceptr)SvUV(dev_ptr), (unsigned char)byte, (size_t)size, NULL), "MemsetD8Async");
+    CHECK_CU(CU(cuMemsetD8Async)((CUdeviceptr)SvUV(dev_ptr), (unsigned char)byte, (size_t)size, STREAM(stream)),
+             "MemsetD8Async");
+}
+
+void
+_copy_d2d(SV *ctx, SV *dst_ptr, SV *src_ptr, UV size, UV stream)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuMemcpyDtoDAsync)((CUdeviceptr)SvUV(dst_ptr), (CUdeviceptr)SvUV(src_ptr), (size_t)size,
+                                   STREAM(stream)), "MemcpyDtoDAsync");
+}
+
+void
+_copy_h2d_async(SV *ctx, SV *dst_ptr, UV host_ptr, UV size, UV stream)
+CODE:
+{
+    /* From pinned host memory: truly asynchronous. */
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuMemcpyHtoDAsync)((CUdeviceptr)SvUV(dst_ptr), INT2PTR(const void *, host_ptr), (size_t)size,
+                                   STREAM(stream)), "MemcpyHtoDAsync");
+}
+
+void
+_copy_d2h_async(SV *ctx, UV host_ptr, SV *src_ptr, UV size, UV stream)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuMemcpyDtoHAsync)(INT2PTR(void *, host_ptr), (CUdeviceptr)SvUV(src_ptr), (size_t)size,
+                                   STREAM(stream)), "MemcpyDtoHAsync");
+}
+
+UV
+_host_alloc(SV *ctx, UV size)
+CODE:
+{
+    void *ptr;
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuMemAllocHost)(&ptr, (size_t)(size ? size : 1)), "MemAllocHost");
+    RETVAL = PTR2UV(ptr);
+}
+OUTPUT:
+    RETVAL
+
+void
+_host_free(SV *ctx, UV ptr)
+CODE:
+{
+    /* Asynchronous copies may still use the memory. */
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuCtxSynchronize)(), "CtxSynchronize");
+    CHECK_CU(CU(cuMemFreeHost)(INT2PTR(void *, ptr)), "MemFreeHost");
+}
+
+void
+_host_write(UV ptr, SV *data)
+CODE:
+{
+    STRLEN len;
+    const char *buf = SvPVbyte(data, len);
+
+    if (len) {
+        memcpy(INT2PTR(void *, ptr), buf, len);
+    }
 }
 
 SV *
-_write_array(SV *ctx, SV *dst_ptr, UV limit, SV *array, const char *type_name, int rank)
+_host_read(UV ptr, UV size)
+CODE:
+{
+    SV *buf = new_buffer(aTHX_ size);
+
+    if (size) {
+        memcpy(SvPVX(buf), INT2PTR(const void *, ptr), (size_t)size);
+    }
+    set_buffer_length(aTHX_ buf, size);
+    RETVAL = SvREFCNT_inc_simple_NN(buf);
+}
+OUTPUT:
+    RETVAL
+
+void
+_host_read_into(UV ptr, SV *dst, UV limit)
+CODE:
+{
+    STRLEN len;
+    char *buf;
+
+    if (!sv_utf8_downgrade(dst, TRUE)) {
+        croak("Destination buffer must be a byte string");
+    }
+    buf = SvPV_force(dst, len);
+    check_bounds(aTHX_ len, limit);
+    if (len) {
+        memcpy(buf, INT2PTR(const void *, ptr), len);
+    }
+    SvSETMAGIC(dst);
+}
+
+UV
+_stream_create(SV *ctx, unsigned int flags, int priority)
+CODE:
+{
+    CUstream stream;
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuStreamCreateWithPriority)(&stream, flags, priority), "StreamCreateWithPriority");
+    RETVAL = PTR2UV(stream);
+}
+OUTPUT:
+    RETVAL
+
+void
+_stream_destroy(SV *ctx, UV stream)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuStreamDestroy)(STREAM(stream)), "StreamDestroy");
+}
+
+void
+_stream_synchronize(SV *ctx, UV stream)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuStreamSynchronize)(STREAM(stream)), "StreamSynchronize");
+}
+
+int
+_stream_query(SV *ctx, UV stream)
+CODE:
+{
+    CUresult err;
+
+    SET_CONTEXT(ctx);
+    err = CU(cuStreamQuery)(STREAM(stream));
+    if (err != CUDA_ERROR_NOT_READY) {
+        CHECK_CU(err, "StreamQuery");
+    }
+    RETVAL = err == CUDA_SUCCESS;
+}
+OUTPUT:
+    RETVAL
+
+void
+_stream_wait_event(SV *ctx, UV stream, UV event)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuStreamWaitEvent)(STREAM(stream), INT2PTR(CUevent, event), 0), "StreamWaitEvent");
+}
+
+void
+_stream_priority_range(SV *ctx)
+PPCODE:
+{
+    int least, greatest;
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuCtxGetStreamPriorityRange)(&least, &greatest), "CtxGetStreamPriorityRange");
+    EXTEND(SP, 2);
+    mPUSHi(least);
+    mPUSHi(greatest);
+}
+
+UV
+_event_create(SV *ctx, unsigned int flags)
+CODE:
+{
+    CUevent event;
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuEventCreate)(&event, flags), "EventCreate");
+    RETVAL = PTR2UV(event);
+}
+OUTPUT:
+    RETVAL
+
+void
+_event_destroy(SV *ctx, UV event)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuEventDestroy)(INT2PTR(CUevent, event)), "EventDestroy");
+}
+
+void
+_event_record(SV *ctx, UV event, UV stream)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuEventRecord)(INT2PTR(CUevent, event), STREAM(stream)), "EventRecord");
+}
+
+void
+_event_synchronize(SV *ctx, UV event)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuEventSynchronize)(INT2PTR(CUevent, event)), "EventSynchronize");
+}
+
+int
+_event_query(SV *ctx, UV event)
+CODE:
+{
+    CUresult err;
+
+    SET_CONTEXT(ctx);
+    err = CU(cuEventQuery)(INT2PTR(CUevent, event));
+    if (err != CUDA_ERROR_NOT_READY) {
+        CHECK_CU(err, "EventQuery");
+    }
+    RETVAL = err == CUDA_SUCCESS;
+}
+OUTPUT:
+    RETVAL
+
+NV
+_event_elapsed(SV *ctx, UV start, UV end)
+CODE:
+{
+    float ms;
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuEventElapsedTime)(&ms, INT2PTR(CUevent, start), INT2PTR(CUevent, end)), "EventElapsedTime");
+    RETVAL = (NV)ms;
+}
+OUTPUT:
+    RETVAL
+
+SV *
+_write_array(SV *ctx, SV *dst_ptr, UV limit, SV *array, const char *type_name, int rank, UV stream, int host)
 CODE:
 {
     size_t esize;
@@ -778,15 +1043,22 @@ CODE:
         croak("Array of %" UVuf " bytes exceeds the buffer of %" UVuf " bytes", (UV)bytes, limit);
     }
 
-    /* Freed when the caller's scope ends, also when a ragged row croaks. */
-    Newx(staging, bytes ? bytes : 1, char);
-    SAVEFREEPV(staging);
+    /* Host memory is packed in place. For the device, the staging area is
+     * freed when the caller's scope ends, also when a ragged row croaks; an
+     * asynchronous copy from it returns once the driver has taken the data. */
+    if (host) {
+        staging = INT2PTR(char *, SvUV(dst_ptr));
+    }
+    else {
+        Newx(staging, bytes ? bytes : 1, char);
+        SAVEFREEPV(staging);
+    }
     cursor = staging;
     pack_level(aTHX_ (AV *)SvRV(array), 0, rank, dims, type, esize, &cursor, path, &magic);
 
-    if (bytes) {
+    if (bytes && !host) {
         SET_CONTEXT(ctx);
-        CHECK_CU(CU(cuMemcpyHtoD)((CUdeviceptr)SvUV(dst_ptr), staging, bytes), "MemcpyHtoD");
+        copy_h2d(aTHX_ (CUdeviceptr)SvUV(dst_ptr), staging, bytes, STREAM(stream));
     }
 
     dims_av = newAV();
@@ -800,7 +1072,7 @@ OUTPUT:
     RETVAL
 
 SV *
-_read_array(SV *ctx, SV *src_ptr, UV limit, const char *type_name, AV *dims_av, SV *into)
+_read_array(SV *ctx, SV *src_ptr, UV limit, const char *type_name, AV *dims_av, SV *into, UV stream, int host)
 CODE:
 {
     size_t esize;
@@ -829,11 +1101,16 @@ CODE:
         croak("into must be an array reference");
     }
 
-    Newx(staging, bytes ? bytes : 1, char);
-    SAVEFREEPV(staging);
-    if (bytes) {
-        SET_CONTEXT(ctx);
-        CHECK_CU(CU(cuMemcpyDtoH)(staging, (CUdeviceptr)SvUV(src_ptr), bytes), "MemcpyDtoH");
+    if (host) {
+        staging = INT2PTR(char *, SvUV(src_ptr));
+    }
+    else {
+        Newx(staging, bytes ? bytes : 1, char);
+        SAVEFREEPV(staging);
+        if (bytes) {
+            SET_CONTEXT(ctx);
+            copy_d2h(aTHX_ staging, (CUdeviceptr)SvUV(src_ptr), bytes, STREAM(stream));
+        }
     }
 
     cursor = staging;
@@ -862,7 +1139,7 @@ CODE:
 }
 
 void
-_transfer_h2d(SV *ctx, SV *src, SV *dst_ptr, UV limit)
+_transfer_h2d(SV *ctx, SV *src, SV *dst_ptr, UV limit, UV stream)
 CODE:
 {
     STRLEN len;
@@ -870,11 +1147,11 @@ CODE:
 
     check_bounds(aTHX_ len, limit);
     SET_CONTEXT(ctx);
-    CHECK_CU(CU(cuMemcpyHtoD)((CUdeviceptr)SvUV(dst_ptr), buf, len), "MemcpyHtoD");
+    copy_h2d(aTHX_ (CUdeviceptr)SvUV(dst_ptr), buf, len, STREAM(stream));
 }
 
 void
-_transfer_d2h(SV *ctx, SV *src_ptr, SV *dst, UV limit)
+_transfer_d2h(SV *ctx, SV *src_ptr, SV *dst, UV limit, UV stream)
 CODE:
 {
     STRLEN len;
@@ -887,19 +1164,19 @@ CODE:
     check_bounds(aTHX_ len, limit);
 
     SET_CONTEXT(ctx);
-    CHECK_CU(CU(cuMemcpyDtoH)(buf, (CUdeviceptr)SvUV(src_ptr), len), "MemcpyDtoH");
+    copy_d2h(aTHX_ buf, (CUdeviceptr)SvUV(src_ptr), len, STREAM(stream));
     SvSETMAGIC(dst);
 }
 
 SV *
-_read(SV *ctx, SV *src_ptr, UV size)
+_read(SV *ctx, SV *src_ptr, UV size, UV stream)
 CODE:
 {
     /* Mortal until the copy succeeds, so that a croak does not leak it. */
     SV *buf = new_buffer(aTHX_ size);
 
     SET_CONTEXT(ctx);
-    CHECK_CU(CU(cuMemcpyDtoH)(SvPVX(buf), (CUdeviceptr)SvUV(src_ptr), (size_t)size), "MemcpyDtoH");
+    copy_d2h(aTHX_ SvPVX(buf), (CUdeviceptr)SvUV(src_ptr), (size_t)size, STREAM(stream));
     set_buffer_length(aTHX_ buf, size);
 
     RETVAL = SvREFCNT_inc_simple_NN(buf);
@@ -1097,7 +1374,7 @@ OUTPUT:
     RETVAL
 
 void
-_launch(SV *ctx, SV *function, AV *args, AV *config)
+_launch(SV *ctx, SV *function, AV *args, AV *config, UV stream)
 CODE:
 {
     void **params;
@@ -1129,10 +1406,10 @@ CODE:
         params[i] = SvPVbyte_nolen(*v);
     }
 
-    /* Launched on the legacy default stream without waiting: later copies,
-     * frees and synchronize() order themselves after the kernel. */
+    /* Launched without waiting, on the given stream or (0) the legacy
+     * default stream: later work on it orders itself after the kernel. */
     SET_CONTEXT(ctx);
     CHECK_CU(CU(cuLaunchKernel)(INT2PTR(CUfunction, SvIV(function)),
                             cnf[0], cnf[1], cnf[2], cnf[3], cnf[4], cnf[5], cnf[6],
-                            NULL, params, NULL), "LaunchKernel");
+                            STREAM(stream), params, NULL), "LaunchKernel");
 }

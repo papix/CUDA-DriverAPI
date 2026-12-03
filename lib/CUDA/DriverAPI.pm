@@ -9,12 +9,18 @@ XSLoader::load(__PACKAGE__, $VERSION);
 
 use CUDA::DriverAPI::Error;
 use CUDA::DriverAPI::Device;
+use CUDA::DriverAPI::Memory;
 use CUDA::DriverAPI::Buffer;
+use CUDA::DriverAPI::HostBuffer;
+use CUDA::DriverAPI::Stream;
+use CUDA::DriverAPI::Event;
 use CUDA::DriverAPI::Program;
 use CUDA::DriverAPI::Kernel;
 
 # Errors are reported at the caller's line, not inside this distribution.
-$Carp::Internal{$_}++ for 'CUDA::DriverAPI', map { "CUDA::DriverAPI::$_" } qw(Error Device Buffer Program Kernel);
+$Carp::Internal{$_}++
+    for 'CUDA::DriverAPI',
+    map { "CUDA::DriverAPI::$_" } qw(Error Device Memory Buffer HostBuffer Stream Event Program Kernel);
 
 sub device ($class, $ordinal = 0) {
     return CUDA::DriverAPI::Device->_new($ordinal);
@@ -102,6 +108,16 @@ A device and its primary context; allocates memory and loads code.
 Device memory, freed automatically, with conversion from and to Perl arrays
 and L<PDL> ndarrays.
 
+=item L<CUDA::DriverAPI::HostBuffer>
+
+Page-locked host memory for asynchronous copies.
+
+=item L<CUDA::DriverAPI::Stream>, L<CUDA::DriverAPI::Event>
+
+Queues of device work that may overlap, and markers in them for ordering and
+timing. Without a stream, everything runs in order on the legacy default
+stream.
+
 =item L<CUDA::DriverAPI::Program>
 
 Compiled or loaded code.
@@ -166,6 +182,14 @@ nested array, and C<read_array> into an ndarray 0.4 ms against 4.5 ms.
 =item *
 
 Use C<fill> instead of writing a string of zeros to initialize output buffers.
+
+=item *
+
+To overlap copies with kernels, stage data in a
+L<CUDA::DriverAPI::HostBuffer> and copy it with C<copy_from>/C<copy_to> on
+L<streams|CUDA::DriverAPI::Stream>; copies from Perl strings and arrays wait
+for the driver to take or return the data. Time GPU work with events rather
+than with the wall clock.
 
 =item *
 

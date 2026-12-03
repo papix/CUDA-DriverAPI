@@ -35,6 +35,14 @@ Revision history for Perl extension CUDA-DriverAPI
       return PDL ndarrays (optional dependency) without conversion
     - Launches and fill are asynchronous on the legacy default stream; reads
       wait for them
+    - Streams and events: Device->stream (priority, non_blocking),
+      Device->event (timing), Stream->synchronize/is_done/record/wait_for,
+      Event->record/synchronize/is_done/elapsed_since; a stream option on
+      launches, configure, fill, reads and writes; Device->with_stream sets
+      the current stream for a block of code
+    - Device->host_buffer allocates page-locked host memory
+      (CUDA::DriverAPI::HostBuffer) for asynchronous Buffer->copy_from and
+      copy_to, which also copy between device buffers
     - Bounds-check every transfer against the buffer
     - Objects are not cloned into ithreads (CLONE_SKIP) and do nothing in a
       forked child: methods croak, and nothing is released through the

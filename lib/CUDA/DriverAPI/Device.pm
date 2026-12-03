@@ -15,7 +15,8 @@ sub _new ($class, $ordinal) {
         context     => undef,
         allocations => {},    # device pointer => size in bytes
         libraries   => {},    # library key => CUlibrary
-        owners      => {},    # device pointer or library key => token of its Buffer/Program
+        resources   => {},    # resource key => [ destructor, handle ] (streams, events, host memory)
+        owners      => {},    # device pointer, library or resource key => token of its object
     }, $class;
     $self->{context} = CUDA::DriverAPI::_init($self->{ordinal});
     $self->{pid}     = $$;
@@ -71,6 +72,75 @@ sub wrap_buffer ($self, %args) {
     return CUDA::DriverAPI::Buffer->_new($self, $ptr, $size, external => true);
 }
 
+sub host_buffer ($self, %args) {
+    my ($data, $size) = @args{qw(data size)};
+    Carp::croak("Specify exactly one of data or size") unless defined($data) xor defined($size);
+    _check_keys(\%args, qw(data size));
+
+    $size = _size($size // CUDA::DriverAPI::_byte_length($data), 'buffer size');
+    my $ptr = CUDA::DriverAPI::_host_alloc($self->_context, $size);
+    my $key = "host:$ptr";
+    my $buffer =
+        CUDA::DriverAPI::HostBuffer->_new($self, $ptr, $size, $key,
+        $self->_own_resource($key, \&CUDA::DriverAPI::_host_free, $ptr));
+    $buffer->write($data) if defined $data;
+    return $buffer;
+}
+
+# Streams synchronize with the legacy default stream unless non_blocking.
+my $CU_STREAM_NON_BLOCKING  = 0x1;
+my $CU_EVENT_DISABLE_TIMING = 0x2;
+
+sub stream ($self, %args) {
+    _check_keys(\%args, qw(priority non_blocking));
+    my $priority = $args{priority} // 0;
+    Carp::croak("Invalid priority: $priority") unless $priority =~ /\A-?[0-9]+\z/;
+
+    my $non_blocking = $args{non_blocking} ? true : false;
+    my $handle =
+        CUDA::DriverAPI::_stream_create($self->_context, $non_blocking ? $CU_STREAM_NON_BLOCKING : 0, $priority);
+    my $key = "stream:$handle";
+    return CUDA::DriverAPI::Stream->_new(
+        $self, $handle, $key, $self->_own_resource($key, \&CUDA::DriverAPI::_stream_destroy, $handle),
+        priority     => 0 + $priority,
+        non_blocking => $non_blocking,
+    );
+}
+
+sub stream_priority_range ($self) {
+    return CUDA::DriverAPI::_stream_priority_range($self->_context);
+}
+
+sub event ($self, %args) {
+    _check_keys(\%args, qw(timing));
+    my $timing = ($args{timing} // true) ? true : false;
+    my $handle = CUDA::DriverAPI::_event_create($self->_context, $timing ? 0 : $CU_EVENT_DISABLE_TIMING);
+    my $key    = "event:$handle";
+    return CUDA::DriverAPI::Event->_new(
+        $self, $handle, $key,
+        $self->_own_resource($key, \&CUDA::DriverAPI::_event_destroy, $handle),
+        timing => $timing
+    );
+}
+
+# The stream used by kernel launches, copies and fill that are not given one,
+# per device ordinal; set dynamically by with_stream.
+our %CURRENT_STREAM;
+
+sub with_stream ($self, $stream, $code) {
+    Carp::croak("Expected a CUDA::DriverAPI::Stream")
+        unless blessed $stream && $stream->isa('CUDA::DriverAPI::Stream');
+    Carp::croak("Expected a code reference") unless ref $code eq 'CODE';
+    $stream->_handle_for($self);
+
+    local $CURRENT_STREAM{ $self->{ordinal} } = $stream;
+    return $code->();
+}
+
+sub current_stream ($self) {
+    return $CURRENT_STREAM{ $self->{ordinal} };
+}
+
 sub compile ($self, $source, %args) {
     _check_keys(\%args, qw(name options));
     my $options = $args{options} // [];
@@ -103,7 +173,7 @@ sub destroy ($self) {
     # A forked child inherits the objects but not a usable CUDA context:
     # drop them without calling the driver, which belongs to the parent.
     unless ($self->_in_owner_process) {
-        $self->@{qw(allocations libraries owners)} = ({}, {}, {});
+        $self->@{qw(allocations libraries resources owners)} = ({}, {}, {}, {});
         return true;
     }
 
@@ -120,10 +190,11 @@ sub destroy ($self) {
         return;
     };
     $attempt->(\&CUDA::DriverAPI::_synchronize,    $ctx);
-    $attempt->(\&CUDA::DriverAPI::_free,           $ctx, $_) for keys %{ $self->{allocations} };
-    $attempt->(\&CUDA::DriverAPI::_unload_library, $ctx, $_) for values %{ $self->{libraries} };
+    $attempt->(\&CUDA::DriverAPI::_free,           $ctx, $_)      for keys %{ $self->{allocations} };
+    $attempt->($_->[0],                            $ctx, $_->[1]) for values %{ $self->{resources} };
+    $attempt->(\&CUDA::DriverAPI::_unload_library, $ctx, $_)      for values %{ $self->{libraries} };
     $attempt->(\&CUDA::DriverAPI::_destroy,        $self->{ordinal});
-    $self->@{qw(allocations libraries owners)} = ({}, {}, {});
+    $self->@{qw(allocations libraries resources owners)} = ({}, {}, {}, {});
 
     die $errors[0] if @errors;
     return true;
@@ -192,6 +263,28 @@ sub _release_library ($self, $key, $token) {
     my $library = delete $self->{libraries}{$key} // return;
     CUDA::DriverAPI::_unload_library($self->{context}, $library) if $self->{context} && $self->_in_owner_process;
     return;
+}
+
+sub _own_resource ($self, $key, $destructor, $handle) {
+    $self->{resources}{$key} = [ $destructor, $handle ];
+    return $self->_own($key);
+}
+
+sub _release_resource ($self, $key, $token) {
+    return unless $self->_owns($key, $token);
+    delete $self->{owners}{$key};
+    my $resource = delete $self->{resources}{$key} // return;
+    $resource->[0]->($self->{context}, $resource->[1]) if $self->{context} && $self->_in_owner_process;
+    return;
+}
+
+# The stream handle for a kernel launch, copy or fill: the given stream, the
+# current one (with_stream), or 0 for the legacy default stream.
+sub _stream_handle ($self, $stream) {
+    $stream //= $CURRENT_STREAM{ $self->{ordinal} } // return 0;
+    Carp::croak("stream must be a CUDA::DriverAPI::Stream")
+        unless blessed $stream && $stream->isa('CUDA::DriverAPI::Stream');
+    return $stream->_handle_for($self);
 }
 
 sub _program ($self, $library, $image, $log) {
@@ -306,6 +399,48 @@ Returns a L<CUDA::DriverAPI::Buffer> for device memory allocated elsewhere
 (e.g. by another library on the same context). It is never freed by this
 module, and the caller must keep the memory alive while the buffer is used.
 
+=item C<< $dev->host_buffer(size => $bytes) >>
+
+=item C<< $dev->host_buffer(data => $bytes) >>
+
+Allocates page-locked host memory and returns a
+L<CUDA::DriverAPI::HostBuffer>, for asynchronous copies with
+L<CUDA::DriverAPI::Buffer/copy_from> and L<CUDA::DriverAPI::Buffer/copy_to>.
+
+=back
+
+=head2 Streams and events
+
+=over 4
+
+=item C<< $dev->stream(priority => $priority, non_blocking => $bool) >>
+
+Creates a L<CUDA::DriverAPI::Stream>. A lower C<priority> number is a higher
+priority (default: 0; see C<stream_priority_range>). Unless C<non_blocking>
+is true, the stream synchronizes with the legacy default stream.
+
+=item C<< $dev->stream_priority_range >>
+
+C<($least, $greatest)> stream priorities, e.g. C<(0, -5)>.
+
+=item C<< $dev->event(timing => $bool) >>
+
+Creates a L<CUDA::DriverAPI::Event>. C<timing> (default: true) enables
+C<elapsed_since>; events without it are cheaper.
+
+=item C<< $dev->with_stream($stream, sub { ... }) >>
+
+Calls the code with C<$stream> as the current stream of this device (every
+device object for the same ordinal), and returns what the code returns. Kernel
+launches, C<fill>, copies, reads, writes and event records that are not given
+a C<stream> use the current stream. It is restored when the code returns or
+dies, and calls can nest.
+
+=item C<< $dev->current_stream >>
+
+The current stream, or C<undef> outside C<with_stream> (work then goes to the
+legacy default stream).
+
 =back
 
 =head2 Code
@@ -357,8 +492,8 @@ raised by a kernel.
 
 =item C<< $dev->destroy >>
 
-Waits for pending work, frees all memory and unloads all code of this object,
-and releases the primary context. Buffers and programs created from it can no
+Waits for pending work, frees all memory, streams, events and code of this
+object, and releases the primary context. Objects created from it can no
 longer be used. Called automatically when the object and everything created
 from it have gone out of scope. Returns false if already destroyed.
 

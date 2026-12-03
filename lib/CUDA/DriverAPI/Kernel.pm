@@ -34,17 +34,18 @@ sub program   ($self) { return $self->{program} }
 sub signature ($self) { return $self->{signature} ? [ @{ $self->{signature} } ] : undef }
 
 sub launch ($self, %args) {
-    my $config = _config(\%args, qw(args));
+    my $config = _config(\%args, qw(args stream));
     my $values = $args{args} // [];
     Carp::croak("args must be an array reference") unless ref $values eq 'ARRAY';
-    $self->_launch($config, $values);
+    $self->_launch($config, $values, $args{stream});
     return;
 }
 
 sub configure ($self, %args) {
-    my $config = _config(\%args);
+    my $config = _config(\%args, qw(stream));
+    my $stream = $args{stream};
     return sub (@values) {
-        $self->_launch($config, \@values);
+        $self->_launch($config, \@values, $stream);
         return;
     };
 }
@@ -98,7 +99,7 @@ sub _config ($args, @other) {
     return \@config;
 }
 
-sub _launch ($self, $config, $values) {
+sub _launch ($self, $config, $values, $stream) {
     my $device = $self->{program}->_device;
     my $name   = $self->{name};
     my @packed;
@@ -123,7 +124,7 @@ sub _launch ($self, $config, $values) {
         }
     }
 
-    CUDA::DriverAPI::_launch($device->_context, $self->{function}, \@packed, $config);
+    CUDA::DriverAPI::_launch($device->_context, $self->{function}, \@packed, $config, $device->_stream_handle($stream));
     return;
 }
 
@@ -202,24 +203,28 @@ CUDA::DriverAPI::Kernel - A kernel function ready to launch
 Returned by L<CUDA::DriverAPI::Program/kernel>. It keeps its program loaded.
 
 Launches are asynchronous: they return without waiting for the kernel.
-Reading memory back, C<< $dev->synchronize >> and C<< $dev->destroy >> wait
-for it, and an error raised by the kernel is reported by the next of these.
+Reading memory back, synchronizing the stream or the device, and
+C<< $dev->destroy >> wait for it, and an error raised by the kernel is
+reported by the next of these.
 
 =head1 METHODS
 
 =over 4
 
-=item C<< $kernel->launch(grid => \@grid, block => \@block, shared => $bytes, args => \@args) >>
+=item C<< $kernel->launch(grid => \@grid, block => \@block, shared => $bytes, stream => $stream, args => \@args) >>
 
 Launches the kernel. C<grid> and C<block> are the grid size in blocks and the
 block size in threads, each a number or an array reference of 1 to 3 sizes
 (missing sizes are 1). C<shared> is the dynamic shared memory in bytes
-(default: 0). C<args> are the kernel arguments (default: none).
+(default: 0). C<stream> is a L<CUDA::DriverAPI::Stream> (default: the current
+stream, see L<CUDA::DriverAPI::Device/with_stream>, or the legacy default
+stream). C<args> are the kernel arguments (default: none).
 
-=item C<< $kernel->configure(grid => \@grid, block => \@block, shared => $bytes) >>
+=item C<< $kernel->configure(grid => \@grid, block => \@block, shared => $bytes, stream => $stream) >>
 
 Returns a code reference that launches the kernel with this configuration
-and the arguments it is called with:
+and the arguments it is called with. Without C<stream>, each call uses the
+stream current at that time.
 
     my $step = $kernel->configure(grid => [ 64, 64 ], block => [ 16, 16 ]);
     $step->($a, $b) for 1 .. 100;

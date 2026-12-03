@@ -1,10 +1,9 @@
 package CUDA::DriverAPI::Buffer;
 use v5.40;
 use Carp ();
+use parent -norequire, 'CUDA::DriverAPI::Memory';
 
 our $VERSION = "0.02";
-
-my $MAX_EMPTY_ROWS = 65536;
 
 # Created by CUDA::DriverAPI::Device->buffer (token: owns its allocation),
 # ->wrap_buffer (external: owns nothing) and Buffer->slice (parent: a view
@@ -13,9 +12,6 @@ my $MAX_EMPTY_ROWS = 65536;
 sub _new ($class, $device, $ptr, $size, %how) {
     return bless { device => $device, ptr => $ptr, size => $size, %how }, $class;
 }
-
-sub ptr  ($self) { return $self->{ptr} }
-sub size ($self) { return $self->{size} }
 
 sub device ($self) {
     return $self->{device} // Carp::croak("The buffer has already been freed");
@@ -30,65 +26,52 @@ sub slice ($self, $offset, $size = undef) {
     return __PACKAGE__->_new($self->{device}, $self->{ptr} + $offset, $size, parent => $self);
 }
 
-sub write ($self, $data, %args) {
-    my $offset = $args{offset} // 0;
-    my $length = CUDA::DriverAPI::_byte_length($data);
-    $self->_check_range($offset, $length);
-    CUDA::DriverAPI::_transfer_h2d($self->_device->_context, $data, $self->{ptr} + $offset, $length);
+sub fill ($self, $byte = 0, %args) {
+    CUDA::DriverAPI::Memory::_check_keys(\%args, qw(stream));
+    Carp::croak("Invalid byte: $byte") unless $byte =~ /\A[0-9]+\z/ && $byte <= 255;
+    my $device = $self->_device;
+    CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, $byte, $self->{size},
+        $device->_stream_handle($args{stream}))
+        if $self->{size};
     return $self;
 }
 
-sub read ($self, %args) {
-    my $offset = $args{offset} // 0;
-    my $size   = $args{size}   // ($offset =~ /\A[0-9]+\z/ && $offset < $self->{size} ? $self->{size} - $offset : 0);
-    $self->_check_range($offset, $size);
-    return CUDA::DriverAPI::_read($self->_device->_context, $self->{ptr} + $offset, $size);
-}
+sub copy_from ($self, $src, %args) {
+    CUDA::DriverAPI::Memory::_check_keys(\%args, qw(size stream));
+    Carp::croak("copy_from takes a CUDA::DriverAPI::Buffer or CUDA::DriverAPI::HostBuffer")
+        unless blessed $src && $src->isa('CUDA::DriverAPI::Memory');
+    my $device = $self->_device;
+    my $size   = CUDA::DriverAPI::Device::_size($args{size} // $src->size, 'size');
+    $self->_check_range(0, $size);
+    Carp::croak("Copy of $size bytes exceeds the source of " . $src->size . " bytes") if $size > $src->size;
+    return $self unless $size;
 
-sub write_array ($self, $array, %args) {
-    return $self->_write_pdl($array, %args) if _is_pdl($array);
-
-    my $type = $args{type} // Carp::croak("type is required");
-    my $rank = $args{rank} // 1;
-    Carp::croak("Invalid rank: $rank (expected 1 to 3)") unless $rank =~ /\A[1-3]\z/;
-
-    return CUDA::DriverAPI::_write_array($self->_device->_context, $self->{ptr}, $self->{size}, $array, $type, $rank);
-}
-
-sub read_array ($self, %args) {
-    my $type = $args{type} // Carp::croak("type is required");
-    my $dims = $args{dims} // Carp::croak("dims is required");
-    my $as   = $args{as}   // (_is_pdl($args{into}) ? 'pdl' : 'array');
-    Carp::croak("dims must be an array reference of 1 to 3 sizes")
-        unless ref $dims eq 'ARRAY' && @$dims >= 1 && @$dims <= 3;
-    for my $dim (@$dims) {
-        Carp::croak("Invalid dimension: " . ($dim // 'undef')) unless defined $dim && $dim =~ /\A[0-9]+\z/;
+    my $stream = $device->_stream_handle($args{stream});
+    if (blessed $src && $src->isa(__PACKAGE__)) {
+        CUDA::DriverAPI::_copy_d2d($device->_context, $self->{ptr}, $src->_kernel_ptr($device), $size, $stream);
     }
-    Carp::croak("as must be 'array' or 'pdl'") unless $as eq 'array' || $as eq 'pdl';
-    Carp::croak("into is an ndarray, which as => 'array' cannot fill") if $as eq 'array' && _is_pdl($args{into});
-
-    return $self->_read_pdl($type, $dims, $args{into}) if $as eq 'pdl';
-
-    # A nested array gets the rows before its first zero size even when it is
-    # empty, which the size check does not bound. Allow as many rows as the
-    # buffer has bytes (data that fits never has more), or 65536.
-    my $rows = 1;
-    for my $dim (@$dims) {
-        if ($dim == 0) {
-            my $limit = $self->{size} > $MAX_EMPTY_ROWS ? $self->{size} : $MAX_EMPTY_ROWS;
-            Carp::croak("dims [@$dims] describe $rows empty rows, more than the limit of $limit") if $rows > $limit;
-            last;
-        }
-        $rows *= $dim;
+    else {
+        CUDA::DriverAPI::_copy_h2d_async($device->_context, $self->{ptr}, $src->_host_ptr($device), $size, $stream);
     }
-
-    return CUDA::DriverAPI::_read_array($self->_device->_context, $self->{ptr}, $self->{size}, $type, $dims,
-        $args{into});
+    return $self;
 }
 
-sub fill ($self, $byte = 0) {
-    Carp::croak("Invalid byte: $byte") unless $byte =~ /\A[0-9]+\z/ && $byte <= 255;
-    CUDA::DriverAPI::_memset($self->_device->_context, $self->{ptr}, $byte, $self->{size}) if $self->{size};
+sub copy_to ($self, $dst, %args) {
+    CUDA::DriverAPI::Memory::_check_keys(\%args, qw(size stream));
+    if (blessed $dst && $dst->isa(__PACKAGE__)) {
+        $dst->copy_from($self, %args);
+        return $self;
+    }
+    Carp::croak("copy_to takes a CUDA::DriverAPI::Buffer or CUDA::DriverAPI::HostBuffer")
+        unless blessed $dst && $dst->isa('CUDA::DriverAPI::HostBuffer');
+
+    my $device = $self->_device;
+    my $size   = CUDA::DriverAPI::Device::_size($args{size} // $self->{size}, 'size');
+    $self->_check_range(0, $size);
+    $dst->_check_range(0, $size);
+    CUDA::DriverAPI::_copy_d2h_async($device->_context, $dst->_host_ptr($device),
+        $self->{ptr}, $size, $device->_stream_handle($args{stream}))
+        if $size;
     return $self;
 }
 
@@ -121,107 +104,49 @@ sub _device ($self) {
     return $device;
 }
 
-# The pointer to pass to a kernel launched on $device. Every object for the
-# same ordinal shares the primary context, where the pointer is valid.
+# The pointer to use with $device. Every object for the same ordinal shares
+# the primary context, where the pointer is valid.
 sub _kernel_ptr ($self, $device) {
     Carp::croak("The buffer belongs to device " . $self->_device->ordinal . ", not " . $device->ordinal)
         unless $self->_device->ordinal == $device->ordinal;
     return $self->{ptr};
 }
 
-# ---------------------------------------------------------------------------
-# PDL support. PDL is optional: nothing here loads it unless the caller passes
-# an ndarray or asks for one with `as => 'pdl'`. An ndarray stores its
-# elements contiguously with dimension 0 varying fastest, which is exactly the
-# row-major layout of write_array/read_array with the dimensions reversed, so
-# the data is copied to and from the device without per-element conversion.
-# ---------------------------------------------------------------------------
+sub _check_stream ($self, $stream) { return }
 
-# Element types and the PDL type names that store them.
-#<<< keep the pairs aligned
-my %PDL_TYPE_OF = (
-    i8  => 'sbyte',    u8  => 'byte',
-    i16 => 'short',    u16 => 'ushort',
-    i32 => 'long',     u32 => 'ulong',
-    i64 => 'longlong', u64 => 'ulonglong',
-    f32 => 'float',    f64 => 'double',
-);
-#>>>
-my %ELEM_TYPE_OF = reverse %PDL_TYPE_OF;
-
-sub _is_pdl ($value) {
-    return blessed($value) && $value->isa('PDL');
-}
-
-sub _elem_type_of_pdl ($pdl) {
-    my $name = "" . $pdl->type;
-    $name = _indx_type() if $name eq 'indx';
-    return $ELEM_TYPE_OF{$name} // Carp::croak("Unsupported ndarray type: " . $pdl->type);
-}
-
-# indx is a signed integer as wide as a pointer.
-sub _indx_type () {
-    return PDL::Core::howbig(PDL::indx()) == 8 ? 'longlong' : 'long';
-}
-
-sub _check_array_size ($self, $bytes) {
-    Carp::croak("Array of $bytes bytes exceeds the buffer of $self->{size} bytes") if $bytes > $self->{size};
+sub _put ($self, $data, $offset, $stream) {
+    my $device = $self->_device;
+    CUDA::DriverAPI::_transfer_h2d(
+        $device->_context, $data,
+        $self->{ptr} + $offset,
+        $self->{size} - $offset,
+        $device->_stream_handle($stream)
+    );
     return;
 }
 
-sub _write_pdl ($self, $pdl, %args) {
-    my @dims = reverse $pdl->dims;
-    Carp::croak("Invalid rank: " . @dims . " (expected 1 to 3)") unless @dims >= 1 && @dims <= 3;
-    Carp::croak("rank $args{rank} does not match the ndarray's " . @dims . " dimensions")
-        if defined $args{rank} && $args{rank} != @dims;
-
-    my $type = $args{type}         // _elem_type_of_pdl($pdl);
-    my $want = $PDL_TYPE_OF{$type} // Carp::croak("Unknown array element type: $type");
-    $pdl = $pdl->convert(PDL::Type->new($want)) if _elem_type_of_pdl($pdl) ne $type;
-    $pdl->make_physical;    # slices and other views get their own data
-
-    # Hand the ndarray's own data string to XS: no copy on the host.
-    my $data = $pdl->get_dataref;
-    $self->_check_array_size(length $$data);
-    CUDA::DriverAPI::_transfer_h2d($self->_device->_context, $$data, $self->{ptr}, $self->{size});
-    return \@dims;
+sub _get ($self, $offset, $size, $stream) {
+    my $device = $self->_device;
+    return CUDA::DriverAPI::_read($device->_context, $self->{ptr} + $offset, $size, $device->_stream_handle($stream));
 }
 
-sub _read_pdl ($self, $type, $dims, $into) {
-    my $pdl_type = $PDL_TYPE_OF{$type} // Carp::croak("Unknown array element type: $type");
-    my @pdl_dims = reverse @$dims;
-
-    if (defined $into) {
-        Carp::croak("into must be an ndarray when reading as 'pdl'") unless _is_pdl($into);
-        Carp::croak("into holds " . $into->type . ", expected $pdl_type for $type")
-            unless _elem_type_of_pdl($into) eq $type;
-    }
-    else {
-        eval { require PDL::Lite; 1 } or Carp::croak("PDL is required for as => 'pdl': $@");
-    }
-
-    # Check the size before allocating or reshaping anything.
-    my $bytes = PDL::Core::howbig(PDL::Type->new($pdl_type));
-    $bytes *= $_ for @$dims;
-    $self->_check_array_size($bytes);
-
-    my $pdl = $into // PDL->new_from_specification(PDL::Type->new($pdl_type), @pdl_dims);
-    $pdl->reshape(@pdl_dims) unless "@{[ $pdl->dims ]}" eq "@pdl_dims";
-    $pdl->make_physical;
-
-    my $data = $pdl->get_dataref;
-    CUDA::DriverAPI::_transfer_d2h($self->_device->_context, $self->{ptr}, $$data, $self->{size});
-    $pdl->upd_data;
-    return $pdl;
-}
-
-sub _check_range ($self, $offset, $size) {
-    for my $value ($offset, $size) {
-        Carp::croak("Invalid offset or size: $value") unless $value =~ /\A[0-9]+\z/;
-    }
-    Carp::croak("Range $offset..@{[ $offset + $size ]} is outside the buffer of $self->{size} bytes")
-        if $offset + $size > $self->{size};
+sub _get_into ($self, $ref, $stream) {
+    my $device = $self->_device;
+    CUDA::DriverAPI::_transfer_d2h($device->_context, $self->{ptr}, $$ref, $self->{size},
+        $device->_stream_handle($stream));
     return;
+}
+
+sub _array_put ($self, $array, $type, $rank, $stream) {
+    my $device = $self->_device;
+    return CUDA::DriverAPI::_write_array($device->_context, $self->{ptr}, $self->{size}, $array, $type, $rank,
+        $device->_stream_handle($stream), 0);
+}
+
+sub _array_get ($self, $type, $dims, $into, $stream) {
+    my $device = $self->_device;
+    return CUDA::DriverAPI::_read_array($device->_context, $self->{ptr}, $self->{size}, $type, $dims, $into,
+        $device->_stream_handle($stream), 0);
 }
 
 1;
@@ -276,12 +201,12 @@ Returns a buffer for C<$size> bytes (default: up to the end) starting
 C<$offset> bytes in. It shares the memory, keeps this buffer alive, and works
 everywhere a buffer does, including as a kernel argument.
 
-=item C<< $buffer->write($bytes, offset => $offset) >>
+=item C<< $buffer->write($bytes, offset => $offset, stream => $stream) >>
 
 Copies C<$bytes> to the buffer, starting C<$offset> bytes in (default: 0).
 Returns the buffer.
 
-=item C<< $buffer->read(offset => $offset, size => $size) >>
+=item C<< $buffer->read(offset => $offset, size => $size, stream => $stream) >>
 
 Returns C<$size> bytes copied from the buffer, starting C<$offset> bytes in.
 By default it reads everything from C<$offset> (default: 0) to the end.
@@ -324,11 +249,24 @@ The same, returning a new L<PDL> ndarray, or filling the given one in place
 data is copied without per-element conversion, and the ndarray's dimensions
 are the reverse of C<@dims>.
 
-=item C<< $buffer->fill($byte) >>
+=item C<< $buffer->fill($byte, stream => $stream) >>
 
 Sets every byte of the buffer to C<$byte> (0 to 255, default 0) and returns
 the buffer. Like a kernel launch, it is asynchronous and ordered before later
 kernels and reads.
+
+=item C<< $buffer->copy_from($source, size => $bytes, stream => $stream) >>
+
+Copies C<$bytes> (default: the size of C<$source>) from the start of
+C<$source>, a buffer or a L<CUDA::DriverAPI::HostBuffer>, to the start of this
+buffer. Returns the buffer. The copy is asynchronous: it is queued like a
+kernel launch.
+
+=item C<< $buffer->copy_to($target, size => $bytes, stream => $stream) >>
+
+The other way round (default size: this buffer's). Copying to a host buffer
+is asynchronous too: wait for the stream, or an event recorded after the
+copy, before reading the host buffer.
 
 =item C<< $buffer->free >>
 
@@ -339,6 +277,15 @@ freed.
 =back
 
 Reads and writes croak when the range does not fit in the buffer.
+
+=head2 Streams
+
+Every method that moves data takes a C<stream> option: a
+L<CUDA::DriverAPI::Stream> to queue the work on. Without it, the current
+stream (L<CUDA::DriverAPI::Device/with_stream>) or the legacy default stream
+is used. C<write> and C<write_array> return once the data has been handed to
+the driver, so the Perl data may change at once; C<read> and C<read_array>
+wait for the stream and return the data.
 
 =head2 Dimensions and PDL
 
