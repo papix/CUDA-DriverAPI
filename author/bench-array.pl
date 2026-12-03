@@ -11,14 +11,14 @@ use CUDA::DriverAPI;
 my $n       = shift // 1024;
 my $repeats = shift // 10;
 
-my $ctx    = CUDA::DriverAPI->new;
+my $dev    = CUDA::DriverAPI->device;
 my $matrix = [
     map {
         my $r = $_;
         [ map { $r + $_ / $n } 1 .. $n ]
     } 1 .. $n
 ];
-my $buffer = $ctx->buffer(size => 4 * $n * $n);
+my $buffer = $dev->buffer(size => 4 * $n * $n);
 my $into   = [];
 
 my @cases = (
@@ -36,7 +36,7 @@ my @cases = (
     ],
     [ 'read_array'         => sub { $buffer->read_array(type => 'f32', dims => [ $n, $n ]) } ],
     [ 'read_array(into)'   => sub { $buffer->read_array(type => 'f32', dims => [ $n, $n ], into => $into) } ],
-    [ 'fill(0)'            => sub { $buffer->fill(0); $ctx->synchronize } ],
+    [ 'fill(0)'            => sub { $buffer->fill(0); $dev->synchronize } ],
     [ 'write("\0" x size)' => sub { $buffer->write("\0" x (4 * $n * $n)) } ],
 );
 

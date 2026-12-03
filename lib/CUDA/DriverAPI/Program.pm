@@ -1,24 +1,65 @@
 package CUDA::DriverAPI::Program;
 use v5.40;
+use Carp ();
 
 our $VERSION = "0.02";
 
-# Created by CUDA::DriverAPI->compile. Like a buffer, it keeps its context
-# object alive and unloads its code when it goes away.
-sub _new ($class, $ctx, $library, $image, $log, $token) {
-    return bless { ctx => $ctx, library => $library, image => $image, log => $log, token => $token }, $class;
+# Created by CUDA::DriverAPI::Device->compile, ->load and ->load_file. Like a
+# buffer, it keeps its device object alive and unloads its code when it goes
+# away; its kernels keep it alive in turn.
+sub _new ($class, $device, $library, $key, $token, $image, $log) {
+    return bless {
+        device    => $device,
+        library   => $library,
+        key       => $key,
+        token     => $token,
+        image     => $image,
+        log       => $log,
+        functions => {},    # kernel name => [ CUfunction, parameter sizes or undef ]
+    }, $class;
 }
 
 sub log   ($self) { return $self->{log} }
 sub image ($self) { return $self->{image} }
 
+sub device ($self) {
+    return $self->{device} // Carp::croak("The program has already been released");
+}
+
+sub kernel ($self, $name, %args) {
+    Carp::croak("A kernel name is required") unless defined $name && length $name;
+    CUDA::DriverAPI::Device::_check_keys(\%args, qw(signature));
+
+    my $device = $self->_device;
+    my ($function, $sizes) = @{
+        $self->{functions}{$name} //= do {
+            my $function = CUDA::DriverAPI::_get_function($device->_context, $self->{library}, $name);
+            [ $function, CUDA::DriverAPI::_param_sizes($device->_context, $function) ];
+        }
+    };
+    return CUDA::DriverAPI::Kernel->_new($self, $name, $function, $sizes, $args{signature});
+}
+
+sub release ($self) {
+    my $device = delete $self->{device} or return false;
+    $device->_release_library($self->{key}, $self->{token});
+    $self->{functions} = {};
+    return true;
+}
+
 sub DESTROY ($self) {
-    my $ctx = delete $self->{ctx} or return;
-    $ctx->_release_library($self->{library}, $self->{token});
+    $self->release;
     return;
 }
 
 sub CLONE_SKIP { return 1 }
+
+sub _device ($self) {
+    my $device = $self->{device} // Carp::croak("The program has already been released");
+    Carp::croak("The program has already been released") unless $device->_owns($self->{key}, $self->{token});
+    $device->_context;    # croaks in a forked child
+    return $device;
+}
 
 1;
 
@@ -26,36 +67,56 @@ __END__
 
 =encoding utf-8
 
-=for stopwords NVRTC PTX cubin
+=for stopwords NVRTC PTX cubin fatbin
 
 =head1 NAME
 
-CUDA::DriverAPI::Program - CUDA code compiled at run time
+CUDA::DriverAPI::Program - Code loaded on a device
 
 =head1 SYNOPSIS
 
-    my $program = $ctx->compile($cuda_source, options => [ '-std=c++20' ]);
+    my $program = $dev->compile($cuda_source, options => [ '-std=c++20' ]);
     warn $program->log if length $program->log;
-    $ctx->run($program, 'kernel_name', \@args, \@config);
+
+    my $kernel = $program->kernel('axpy', signature => [qw(f32 ptr ptr i32)]);
 
 =head1 DESCRIPTION
 
-Code compiled with NVRTC by L<CUDA::DriverAPI/compile> and loaded on the
-device. Pass it to L<CUDA::DriverAPI/run>. The code is unloaded when the
-object goes out of scope.
+Code compiled by L<CUDA::DriverAPI::Device/compile> or loaded by
+L<CUDA::DriverAPI::Device/load> and L<CUDA::DriverAPI::Device/load_file>. The
+code is unloaded when the object and its kernels have gone out of scope.
 
 =head1 METHODS
 
 =over 4
 
+=item C<< $program->kernel($name, signature => \@types) >>
+
+Looks up the kernel C<$name> and returns a L<CUDA::DriverAPI::Kernel>.
+Kernels compiled from CUDA C++ must be declared C<extern "C"> to be found by
+their plain name. C<signature> is optional; see
+L<CUDA::DriverAPI::Kernel/Arguments>. Looking up the same name again is
+cheap.
+
 =item C<< $program->log >>
 
-The compiler log, such as warnings. Empty when there is nothing to report.
+The compiler log, such as warnings. Empty when there is nothing to report or
+the code was not compiled by this module.
 
 =item C<< $program->image >>
 
-The compiled cubin, or PTX when compiled for a virtual architecture. It can be
-saved to a file and passed to L<CUDA::DriverAPI/run> later.
+The compiled cubin, or PTX when compiled for a virtual architecture; for
+C<load>, the given image; C<undef> for C<load_file>. It can be saved to a
+file and passed to L<CUDA::DriverAPI::Device/load> later.
+
+=item C<< $program->device >>
+
+The L<CUDA::DriverAPI::Device> the code is loaded on.
+
+=item C<< $program->release >>
+
+Unloads the code now instead of when the object goes out of scope. Its
+kernels can no longer be launched. Returns false if already released.
 
 =back
 

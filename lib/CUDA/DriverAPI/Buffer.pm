@@ -6,20 +6,35 @@ our $VERSION = "0.02";
 
 my $MAX_EMPTY_ROWS = 65536;
 
-# Created by CUDA::DriverAPI->buffer. Holds a reference to its context object
-# so that the context outlives every buffer allocated from it, and the token
-# that tells its allocation apart from a later one at the same address.
-sub _new ($class, $ctx, $ptr, $size, $token) {
-    return bless { ctx => $ctx, ptr => $ptr, size => $size, token => $token }, $class;
+# Created by CUDA::DriverAPI::Device->buffer (token: owns its allocation),
+# ->wrap_buffer (external: owns nothing) and Buffer->slice (parent: a view
+# into another buffer, kept alive by this one). Every buffer holds its device
+# object, so that the device outlives it.
+sub _new ($class, $device, $ptr, $size, %how) {
+    return bless { device => $device, ptr => $ptr, size => $size, %how }, $class;
 }
 
 sub ptr  ($self) { return $self->{ptr} }
 sub size ($self) { return $self->{size} }
 
+sub device ($self) {
+    return $self->{device} // Carp::croak("The buffer has already been freed");
+}
+
+sub slice ($self, $offset, $size = undef) {
+    $self->_device;
+    $offset = CUDA::DriverAPI::Device::_size($offset, 'offset');
+    Carp::croak("Offset $offset is outside the buffer of $self->{size} bytes") if $offset > $self->{size};
+    $size = CUDA::DriverAPI::Device::_size($size // $self->{size} - $offset, 'size');
+    $self->_check_range($offset, $size);
+    return __PACKAGE__->_new($self->{device}, $self->{ptr} + $offset, $size, parent => $self);
+}
+
 sub write ($self, $data, %args) {
     my $offset = $args{offset} // 0;
-    $self->_check_range($offset, CUDA::DriverAPI::_byte_length($data));
-    $self->_ctx->transfer_h2d($data, $self->{ptr} + $offset);
+    my $length = CUDA::DriverAPI::_byte_length($data);
+    $self->_check_range($offset, $length);
+    CUDA::DriverAPI::_transfer_h2d($self->_device->_context, $data, $self->{ptr} + $offset, $length);
     return $self;
 }
 
@@ -27,7 +42,7 @@ sub read ($self, %args) {
     my $offset = $args{offset} // 0;
     my $size   = $args{size}   // ($offset =~ /\A[0-9]+\z/ && $offset < $self->{size} ? $self->{size} - $offset : 0);
     $self->_check_range($offset, $size);
-    return $self->_ctx->transfer_d2h($self->{ptr} + $offset, $size);
+    return CUDA::DriverAPI::_read($self->_device->_context, $self->{ptr} + $offset, $size);
 }
 
 sub write_array ($self, $array, %args) {
@@ -37,7 +52,7 @@ sub write_array ($self, $array, %args) {
     my $rank = $args{rank} // 1;
     Carp::croak("Invalid rank: $rank (expected 1 to 3)") unless $rank =~ /\A[1-3]\z/;
 
-    return CUDA::DriverAPI::_write_array($self->_ctx->_context, $self->{ptr}, $self->{size}, $array, $type, $rank);
+    return CUDA::DriverAPI::_write_array($self->_device->_context, $self->{ptr}, $self->{size}, $array, $type, $rank);
 }
 
 sub read_array ($self, %args) {
@@ -67,18 +82,20 @@ sub read_array ($self, %args) {
         $rows *= $dim;
     }
 
-    return CUDA::DriverAPI::_read_array($self->_ctx->_context, $self->{ptr}, $self->{size}, $type, $dims, $args{into});
+    return CUDA::DriverAPI::_read_array($self->_device->_context, $self->{ptr}, $self->{size}, $type, $dims,
+        $args{into});
 }
 
 sub fill ($self, $byte = 0) {
     Carp::croak("Invalid byte: $byte") unless $byte =~ /\A[0-9]+\z/ && $byte <= 255;
-    CUDA::DriverAPI::_memset($self->_ctx->_context, $self->{ptr}, $byte, $self->{size});
+    CUDA::DriverAPI::_memset($self->_device->_context, $self->{ptr}, $byte, $self->{size}) if $self->{size};
     return $self;
 }
 
 sub free ($self) {
-    my $ctx = delete $self->{ctx} or return false;
-    $ctx->_release_allocation($self->{ptr}, $self->{token});
+    my $device = delete $self->{device} or return false;
+    $device->_release_allocation($self->{ptr}, $self->{token}) if defined $self->{token};
+    delete $self->{parent};
     return true;
 }
 
@@ -89,12 +106,25 @@ sub DESTROY ($self) {
 
 sub CLONE_SKIP { return 1 }
 
-# The context, as long as this buffer's allocation is still alive: it is gone
-# after free, after $ctx->free($buffer->ptr), and after $ctx->destroy.
-sub _ctx ($self) {
-    my $ctx = $self->{ctx};
-    Carp::croak("The buffer has already been freed") unless $ctx && $ctx->_owns($self->{ptr}, $self->{token});
-    return $ctx;
+# The device, as long as this buffer's memory is still alive: an owned
+# allocation is gone after free and after $device->destroy; a view is alive
+# as long as its parent.
+sub _device ($self) {
+    my $device = $self->{device} // Carp::croak("The buffer has already been freed");
+    if (defined $self->{token}) {
+        Carp::croak("The buffer has already been freed") unless $device->_owns($self->{ptr}, $self->{token});
+    }
+    elsif ($self->{parent}) {
+        $self->{parent}->_device;
+    }
+    $device->_context;    # croaks after destroy and in a forked child
+    return $device;
+}
+
+# The pointer to pass to a kernel launched on $device.
+sub _kernel_ptr ($self, $device) {
+    Carp::croak("The buffer belongs to another device object") unless $self->_device == $device;
+    return $self->{ptr};
 }
 
 # ---------------------------------------------------------------------------
@@ -151,7 +181,7 @@ sub _write_pdl ($self, $pdl, %args) {
     # Hand the ndarray's own data string to XS: no copy on the host.
     my $data = $pdl->get_dataref;
     $self->_check_array_size(length $$data);
-    CUDA::DriverAPI::_transfer_h2d($self->_ctx->_context, $$data, $self->{ptr}, $self->{size});
+    CUDA::DriverAPI::_transfer_h2d($self->_device->_context, $$data, $self->{ptr}, $self->{size});
     return \@dims;
 }
 
@@ -178,7 +208,7 @@ sub _read_pdl ($self, $type, $dims, $into) {
     $pdl->make_physical;
 
     my $data = $pdl->get_dataref;
-    CUDA::DriverAPI::_transfer_d2h($self->_ctx->_context, $self->{ptr}, $$data, $self->{size});
+    CUDA::DriverAPI::_transfer_d2h($self->_device->_context, $self->{ptr}, $$data, $self->{size});
     $pdl->upd_data;
     return $pdl;
 }
@@ -206,15 +236,21 @@ CUDA::DriverAPI::Buffer - Device memory freed automatically
 
 =head1 SYNOPSIS
 
-    my $buffer = $ctx->buffer(size => 4 * 1024);
+    my $buffer = $dev->buffer(size => 4 * 1024);
     $buffer->write(pack('f*', 1 .. 1024));
     my @values = unpack('f*', $buffer->read);
 
+    my $second_half = $buffer->slice(2048);
+
 =head1 DESCRIPTION
 
-A block of device memory allocated by L<CUDA::DriverAPI/buffer>. It is freed
-when the object goes out of scope, and can be passed directly as a kernel
-argument to L<CUDA::DriverAPI/run>.
+A block of device memory allocated by L<CUDA::DriverAPI::Device/buffer>. It
+is freed when the object goes out of scope, and can be passed directly as a
+kernel argument (see L<CUDA::DriverAPI::Kernel>).
+
+Views made by C<slice> and buffers made by
+L<CUDA::DriverAPI::Device/wrap_buffer> do not own their memory: a view keeps
+its parent buffer alive, and a wrapped buffer is never freed by this module.
 
 =head1 METHODS
 
@@ -227,6 +263,16 @@ The device pointer.
 =item C<< $buffer->size >>
 
 The size in bytes.
+
+=item C<< $buffer->device >>
+
+The L<CUDA::DriverAPI::Device> the memory belongs to.
+
+=item C<< $buffer->slice($offset [, $size]) >>
+
+Returns a buffer for C<$size> bytes (default: up to the end) starting
+C<$offset> bytes in. It shares the memory, keeps this buffer alive, and works
+everywhere a buffer does, including as a kernel argument.
 
 =item C<< $buffer->write($bytes, offset => $offset) >>
 
@@ -276,16 +322,17 @@ The same, returning a new L<PDL> ndarray, or filling the given one in place
 data is copied without per-element conversion, and the ndarray's dimensions
 are the reverse of C<@dims>.
 
-
 =item C<< $buffer->fill($byte) >>
 
 Sets every byte of the buffer to C<$byte> (0 to 255, default 0) and returns
-the buffer. Like L<CUDA::DriverAPI/run>, it is asynchronous and ordered
-before later kernels and reads.
+the buffer. Like a kernel launch, it is asynchronous and ordered before later
+kernels and reads.
 
 =item C<< $buffer->free >>
 
-Frees the memory now instead of when the object goes out of scope.
+Frees the memory now instead of when the object goes out of scope. For a view
+or a wrapped buffer it only detaches the object. Returns false if already
+freed.
 
 =back
 

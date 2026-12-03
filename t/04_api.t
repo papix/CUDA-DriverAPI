@@ -5,76 +5,151 @@ use File::Spec;
 
 use CUDA::DriverAPI;
 
-skip_all "CUDA device is not available: $@" unless eval { CUDA::DriverAPI->new };
+skip_all "CUDA device is not available: $@" unless eval { CUDA::DriverAPI->device };
 
-my $path = File::Spec->catfile($FindBin::Bin, qw/ ptx 03_scalar.ptx /);
-my $n    = 1000;
-my $ctx  = CUDA::DriverAPI->new;
+my $path   = File::Spec->catfile($FindBin::Bin, qw/ ptx 03_scalar.ptx /);
+my $n      = 1000;
+my $dev    = CUDA::DriverAPI->device;
+my $axpy   = $dev->load_file($path)->kernel('kernel_axpy');
+my %config = (grid => [ int(($n + 255) / 256) ], block => [256]);
 
-subtest 'malloc allocates the length of a byte string' => sub {
-    is $ctx->{allocations}{ $ctx->malloc(pack('f*', (0) x $n)) }, 4 * $n;
-    is $ctx->{allocations}{ $ctx->malloc(4096) }, 4, 'a number is data too';
+sub fresh_xy () {
+    my $x = $dev->buffer(size => 4 * $n);
+    my $y = $dev->buffer(size => 4 * $n);
+    $x->write_array([ 1 .. $n ],  type => 'f32');
+    $y->write_array([ (1) x $n ], type => 'f32');
+    return ($x, $y);
+}
 
-    like dies { $ctx->malloc('') }, qr/Invalid allocation size: 0/;
+subtest 'class methods' => sub {
+    my $count = CUDA::DriverAPI->device_count;
+    ok $count >= 1, "device_count: $count";
+
+    my ($major, $minor) = CUDA::DriverAPI->driver_version;
+    ok $major >= 12, "driver_version: $major.$minor";
+    like $minor, qr/\A[0-9]+\z/;
+
+    my ($nv_major, $nv_minor) = CUDA::DriverAPI->nvrtc_version;
+    ok $nv_major >= 12, "nvrtc_version: $nv_major.$nv_minor";
 };
 
-subtest 'scalar kernel arguments and asynchronous launches' => sub {
-    my $x = $ctx->malloc(pack('f*', 1 .. $n));
-    my $y = $ctx->malloc(pack('f*', (1) x $n));
-    $ctx->transfer_h2d(pack('f*', 1 .. $n),  $x);
-    $ctx->transfer_h2d(pack('f*', (1) x $n), $y);
+subtest 'device queries' => sub {
+    is $dev->ordinal, 0;
+    like $dev->name, qr/\S/, 'name: ' . $dev->name;
+    my ($free, $total) = $dev->memory_info;
+    is $total, $dev->total_memory, 'memory_info total matches total_memory';
+    ok $free > 0 && $free <= $total, "free $free of $total bytes";
+};
+
+subtest 'typed arguments and asynchronous launches' => sub {
+    my ($x, $y) = fresh_xy();
 
     # y = 2x + y, three times; launches queue up without waiting.
-    my @config = (int(($n + 255) / 256), 1, 1, 256);
-    $ctx->run($path, 'kernel_axpy', [ [ f32 => 2 ], $x, $y, [ i32 => $n ] ], \@config) for 1 .. 3;
-    $ctx->synchronize;
+    $axpy->launch(%config, args => [ [ f32 => 2 ], $x, $y, [ i32 => $n ] ]) for 1 .. 3;
+    $dev->synchronize;
 
-    is [ unpack('f*', $ctx->transfer_d2h($y)) ], [ map { 6 * $_ + 1 } 1 .. $n ];
-    is length($ctx->transfer_d2h($y, 8)),        8,  'partial read';
-    is $ctx->transfer_d2h($y, 0),                '', 'empty read';
+    is $y->read_array(type => 'f32', dims => [$n]), [ map { 6 * $_ + 1 } 1 .. $n ];
 };
 
-subtest 'invalid kernel arguments' => sub {
-    my $message = qr/must be a device pointer, a buffer or \[type => value\]/;
+subtest 'a signature takes plain values' => sub {
+    my ($x, $y) = fresh_xy();
+    my $kernel = $dev->load_file($path)->kernel('kernel_axpy', signature => [qw(f32 ptr ptr i32)]);
+    is $kernel->signature, [qw(f32 ptr ptr i32)];
 
-    like dies { $ctx->run($path, 'kernel_axpy', [ [ f16 => 1 ] ]) }, qr/Unknown kernel argument type: f16/;
-    like dies { $ctx->run($path, 'kernel_axpy', [ [ i32 => [1] ] ]) },
-        qr/Kernel argument \[i32 => \.\.\.\] must be a number, not a reference/;
-    my $freed = $ctx->buffer(size => 4);
+    $kernel->launch(%config, args => [ 2, $x, $y, $n ]);
+    $kernel->launch(%config, args => [ [ f32 => 1 ], $x->ptr, [ ptr => $y ], [ i32 => $n ] ]);
+    is $y->read_array(type => 'f32', dims => [$n]), [ map { 3 * $_ + 1 } 1 .. $n ],
+        'matching pairs and raw pointers work too';
+
+    like dies { $kernel->launch(%config, args => [ 2, $x, $y ]) }, qr/Kernel kernel_axpy takes 4 arguments, got 3/;
+    like dies { $kernel->launch(%config, args => [ [ f64 => 2 ], $x, $y, $n ]) },
+        qr/Argument 0 of kernel_axpy must be a f32 value or \[f32 => value\]/;
+    like dies { $kernel->launch(%config, args => [ 'abc', $x, $y, $n ]) },
+        qr/Argument 0 of kernel_axpy must be a number for f32, got abc/;
+    like dies { $kernel->launch(%config, args => [ 2, 'abc', $y, $n ]) },
+        qr/Argument 1 of kernel_axpy must be a buffer or a device pointer/;
+};
+
+subtest 'configure returns a reusable launcher' => sub {
+    my ($x, $y) = fresh_xy();
+    my $launch = $dev->load_file($path)->kernel('kernel_axpy', signature => [qw(f32 ptr ptr i32)])->configure(%config);
+    is ref $launch, 'CODE';
+
+    $launch->(1, $x, $y, $n) for 1 .. 2;
+    is $y->read_array(type => 'f32', dims => [$n]), [ map { 2 * $_ + 1 } 1 .. $n ];
+
+    like dies { $axpy->configure(%config, args => []) }, qr/Unknown launch option: args/;
+};
+
+subtest 'untyped arguments must say their type' => sub {
+    my ($x, $y) = fresh_xy();
+    like dies { $axpy->launch(%config, args => [ 2, $x, $y, [ i32 => $n ] ]) },
+        qr/Argument 0 of kernel_axpy has no type: pass a buffer or \[type => value\], or give the kernel a signature/;
+    like dies { $axpy->launch(%config, args => [ [ f16 => 1 ] ]) }, qr/Unknown type of argument 0 of kernel_axpy: f16/;
+    like dies { $axpy->launch(%config, args => [ [ i32 => [1] ] ]) },
+        qr/Argument 0 of kernel_axpy must be a number for i32/;
+    like dies { $axpy->launch(%config, args => [ ['f32'] ]) }, qr/Argument 0 of kernel_axpy has no type/;
+    like dies { $axpy->launch(%config, args => [ {} ]) },      qr/Argument 0 of kernel_axpy has no type/;
+    like dies { $axpy->launch(%config, args => {}) },          qr/args must be an array reference/;
+
+    my $freed = $dev->buffer(size => 4);
     $freed->free;
-    like dies { $ctx->run($path, 'kernel_axpy', [ [ ptr => $freed ] ]) }, qr/The buffer has already been freed/,
-        '[ptr => $buffer] is checked like a plain buffer';
-    like dies { $ctx->run($path, 'kernel_axpy', [ ['f32'] ]) }, $message;
-    like dies { $ctx->run($path, 'kernel_axpy', [ {} ]) },      $message;
+    like dies { $axpy->launch(%config, args => [ [ f32 => 1 ], [ ptr => $freed ], $y, [ i32 => 1 ] ]) },
+        qr/The buffer has already been freed/, '[ptr => $buffer] is checked like a plain buffer';
 };
 
-subtest 'launch config values are checked' => sub {
-    my $buffer = $ctx->buffer(size => 4);
+subtest 'bytes arguments pass packed structs' => sub {
+    my $program = $dev->compile(<<'CUDA');
+struct pair { int a; float b; };
+extern "C" __global__ void store(pair p, float *out) { out[0] = p.a + p.b; }
+CUDA
+    my $out = $dev->buffer(size => 4);
+    $program->kernel('store')->launch(grid => 1, block => 1, args => [ [ bytes => pack('l f', 2, 0.5) ], $out ]);
+    is unpack('f', $out->read), 2.5;
+
+    $program->kernel('store', signature => [qw(bytes ptr)])
+        ->launch(grid => 1, block => 1, args => [ pack('l f', 4, 0.25), $out ]);
+    is unpack('f', $out->read), 4.25;
+
+    like dies {
+        $program->kernel('store', signature => [qw(bytes ptr)])
+            ->launch(grid => 1, block => 1, args => [ "\x{3042}", $out ])
+    }, qr/Argument 0 of store must be a byte string/;
+};
+
+subtest 'signatures are checked' => sub {
+    my $program = $dev->load_file($path);
+    like dies { $program->kernel('kernel_axpy', signature => 'f32') },
+        qr/signature must be an array reference of argument types/;
+    like dies { $program->kernel('kernel_axpy', signature => [qw(f32 ptr ptr f16)]) },
+        qr/Unknown argument type in signature: f16/;
+    like dies { $program->kernel('kernel_axpy', unknown => 1) }, qr/Unknown argument: unknown/;
+
+    # cuFuncGetParamInfo needs a CUDA 12.4 driver; older ones launch unchecked.
+    skip_all 'the driver cannot report kernel parameters' unless $axpy->{sizes};
+    like dies { $program->kernel('kernel_axpy', signature => [qw(f32 ptr ptr)]) },
+        qr/Kernel kernel_axpy takes 4 arguments, the signature lists 3/;
+    like dies { $program->kernel('kernel_axpy', signature => [qw(f64 ptr ptr i32)]) },
+        qr/Argument 0 of kernel_axpy is 4 bytes, the signature says f64 \(8 bytes\)/;
+};
+
+subtest 'launch options are checked' => sub {
+    my ($x, $y) = fresh_xy();
+    my @args = (args => [ [ f32 => 2 ], $x, $y, [ i32 => 1 ] ]);
+
     for my $bad (0, -1, 4294967296, 1.5, 'x', undef) {
-        like dies {
-            $ctx->run($path, 'kernel_axpy', [ [ f32 => 2 ], $buffer, $buffer, [ i32 => 1 ] ], [ 1, 1, 1, $bad ])
-        }, qr/Invalid launch config value: @{[ $bad \/\/ 'undef' ]}/;
+        like dies { $axpy->launch(grid => 1, block => [ 1, $bad ], @args) },
+            qr/Invalid block size: @{[ $bad \/\/ 'undef' ]}/;
     }
-    like dies { $ctx->run($path, 'kernel_axpy', [ [ f32 => 2 ], $buffer, $buffer, [ i32 => 1 ] ], [ (1) x 8 ]) },
-        qr/Too many launch config values/;
-};
-
-subtest 'transfers are bounds-checked against the allocation' => sub {
-    my $ptr = $ctx->malloc('x' x 16);
-
-    like dies { $ctx->transfer_h2d('x' x 17, $ptr) }, qr/Transfer of 17 bytes exceeds the allocation of 16 bytes/;
-    like dies { my $buf = "\0" x 17; $ctx->transfer_d2h($ptr, \$buf) }, qr/Transfer of 17 bytes exceeds/;
-    like dies { $ctx->transfer_d2h($ptr, 17) },                         qr/Transfer of 17 bytes exceeds/;
-    like dies { $ctx->transfer_d2h($ptr + 4) },    qr/Size is required for a pointer not allocated by malloc/;
-    like dies { $ctx->transfer_d2h($ptr, -1) },    qr/Invalid size: -1/;
-    like dies { $ctx->transfer_d2h($ptr, 'abc') }, qr/Invalid size: abc/;
-
-    ok lives { $ctx->transfer_h2d('x' x 16, $ptr) };
-    is $ctx->transfer_d2h($ptr + 4, 4), 'xxxx', 'offset pointers work with an explicit size';
-};
-
-subtest 'wide strings are rejected' => sub {
-    like dies { $ctx->malloc("\x{3042}") }, qr/Wide character/;
+    like dies { $axpy->launch(block => 1, @args) },                         qr/grid is required/;
+    like dies { $axpy->launch(grid => 1, @args) },                          qr/block is required/;
+    like dies { $axpy->launch(grid => [ 1, 1, 1, 1 ], block => 1, @args) }, qr/grid must have 1 to 3 sizes/;
+    like dies { $axpy->launch(grid => [], block => 1, @args) },             qr/grid must have 1 to 3 sizes/;
+    like dies { $axpy->launch(grid => {}, block => 1, @args) }, qr/grid must be a number or an array reference/;
+    like dies { $axpy->launch(grid => 1, block => 1, shared => -1, @args) }, qr/Invalid shared memory size: -1/;
+    like dies { $axpy->launch(grid => 1, block => 1, stream => 1, @args) },  qr/Unknown launch option: stream/;
+    like dies { $axpy->launch(grid => 1, block => 2048, @args) },
+        qr/CUDA error at LaunchKernel: CUDA_ERROR_INVALID_VALUE/, 'the driver checks the limits';
 };
 
 done_testing;

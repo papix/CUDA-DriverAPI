@@ -52,8 +52,10 @@ surrounding style and `.editorconfig`.
 | Path | Contents |
 | --- | --- |
 | `lib/CUDA/DriverAPI.xs` | Driver API and NVRTC calls, array conversion |
-| `lib/CUDA/DriverAPI.pm` | Context object, `run`, `compile`, `load`, raw pointer API |
-| `lib/CUDA/DriverAPI/Buffer.pm`, `Program.pm` | Objects returned by `buffer` and `compile`/`load` |
+| `lib/CUDA/DriverAPI.pm` | Class methods (`device`, versions) and the main POD |
+| `lib/CUDA/DriverAPI/Device.pm` | Primary context, allocation and code loading, `destroy` |
+| `lib/CUDA/DriverAPI/Buffer.pm`, `Program.pm`, `Kernel.pm` | Device memory, loaded code, kernel launches and argument packing |
+| `lib/CUDA/DriverAPI/Error.pm` | Exception objects for driver and NVRTC errors |
 | `builder/MyBuilder.pm` | Finds the CUDA Toolkit and links `libnvrtc` (`libcuda` is loaded at run time) |
 | `t/` | Tests; `t/ptx/*.ptx` are built from the `.cu` next to them |
 | `xt/` | Author tests (Perl::Critic, examples) |

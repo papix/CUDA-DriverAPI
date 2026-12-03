@@ -6,9 +6,9 @@ CUDA::DriverAPI - CUDA bindings for Perl using CUDA Driver API
 
     use CUDA::DriverAPI;
 
-    my $ctx = CUDA::DriverAPI->new();
+    my $dev = CUDA::DriverAPI->device(0);
 
-    my $program = $ctx->compile(<<'CUDA');
+    my $program = $dev->compile(<<'CUDA');
     extern "C" __global__ void axpy(float a, const float *x, float *y, int n)
     {
         int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -17,140 +17,83 @@ CUDA::DriverAPI - CUDA bindings for Perl using CUDA Driver API
     CUDA
 
     my $n = 1000;
-    my $x = $ctx->buffer(data => pack('f*', 1 .. $n));
-    my $y = $ctx->buffer(size => 4 * $n);
-    $y->write(pack('f*', (1) x $n));
+    my $x = $dev->buffer(size => 4 * $n);
+    my $y = $dev->buffer(size => 4 * $n);
+    $x->write_array([ 1 .. $n ], type => 'f32');
+    $y->write_array([ (1) x $n ], type => 'f32');
 
-    $ctx->run($program, 'axpy', [ [ f32 => 2 ], $x, $y, [ i32 => $n ] ],
-              [ int(($n + 255) / 256), 1, 1, 256 ]);
+    # Explicit types for each argument...
+    my $kernel = $program->kernel('axpy');
+    $kernel->launch(
+        grid  => [ int(($n + 255) / 256) ],
+        block => [256],
+        args  => [ [ f32 => 2 ], $x, $y, [ i32 => $n ] ],
+    );
 
-    my @result = unpack('f*', $y->read);    # 2 * x + 1
+    # ...or a signature once, then plain values.
+    my $axpy = $program->kernel('axpy', signature => [qw(f32 ptr ptr i32)])
+        ->configure(grid => [ int(($n + 255) / 256) ], block => [256]);
+    $axpy->(2, $x, $y, $n);
 
-    # Buffers are freed when they go out of scope.
+    my $result = $y->read_array(type => 'f32', dims => [$n]);    # 4 * x + 1
+
+    # Buffers, programs and the device are released when they go out of scope.
 
 # DESCRIPTION
 
-CUDA::DriverAPI is CUDA bindings module for Perl.
+CUDA::DriverAPI runs CUDA kernels from Perl. It uses each device's primary
+context (shared with the CUDA Runtime API), loads code with the
+context-independent `cuLibrary*` API, and compiles CUDA C++ source at run
+time with NVRTC.
 
-It uses the device's primary context (shared with the CUDA Runtime API),
-loads kernels with the context-independent `cuLibrary*` API, and compiles
-CUDA C++ source at run time with NVRTC.
+The objects are:
 
-# METHODS
+- [CUDA::DriverAPI::Device](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3ADevice)
 
-- `CUDA::DriverAPI->new(%args)`
+    A device and its primary context; allocates memory and loads code.
 
-    Retains the primary context of a device. `device` is the device ordinal
-    (default: 0).
+- [CUDA::DriverAPI::Buffer](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3ABuffer)
 
-- `$ctx->buffer(data => $bytes)`
-- `$ctx->buffer(size => $size)`
+    Device memory, freed automatically, with conversion from and to Perl arrays
+    and [PDL](https://metacpan.org/pod/PDL) ndarrays.
 
-    Allocates device memory and returns a [CUDA::DriverAPI::Buffer](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3ABuffer), which frees
-    the memory when it goes out of scope. With `data`, the memory is
-    `length($bytes)` bytes and initialized with `$bytes`; with `size`, it is
-    `$size` bytes and uninitialized.
-    A size of 0 gives an empty buffer.
+- [CUDA::DriverAPI::Program](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AProgram)
 
-- `$ctx->compile($source, %args)`
+    Compiled or loaded code.
 
-    Compiles CUDA C++ source with NVRTC and returns a [CUDA::DriverAPI::Program](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AProgram)
-    to pass to `run`. Kernels must be declared `extern "C"` to be found by name.
+- [CUDA::DriverAPI::Kernel](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AKernel)
 
-    `name` is the file name shown in compiler messages (default: `kernel.cu`).
-    `options` is an array reference of NVRTC options such as `-std=c++20`. Unless
-    it contains `--gpu-architecture`, the code is compiled for the device's own
-    architecture. The headers of the CUDA Toolkit the module was built with
-    (e.g. `cuda_fp16.h`, `cooperative_groups.h`, `cuda/std/...`) are found
-    without options; directories given with `-I` are searched first. (For a
-    toolkit installed into `/usr` by distribution packages only `/usr/include/cccl`
-    is added, since `/usr/include` also holds host headers; pass `-I/usr/include`
-    yourself if a kernel needs headers from there.) A compile error croaks with the
-    compiler log.
+    A kernel function, launched with explicit argument types or a signature.
 
-- `$ctx->load($image)`
+- [CUDA::DriverAPI::Error](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AError)
 
-    Loads a compiled image (cubin, fatbin or PTX, e.g. a saved
-    `$program->image`) and returns a [CUDA::DriverAPI::Program](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AProgram), like
-    `compile` but without NVRTC. Use it to cache compiled code across processes,
-    keyed by `compute_capability`. The driver loads code lazily, so an invalid
-    image is reported by the first `run` that uses it.
+    The exception thrown when the driver or NVRTC reports an error.
 
-- `$ctx->compute_capability`
+# CLASS METHODS
 
-    Returns the device's compute capability as `($major, $minor)`, e.g.
-    `(8, 9)`.
+- `CUDA::DriverAPI->device($ordinal)`
 
-- `$ctx->run($code, $function, \@args, \@config)`
+    Returns a [CUDA::DriverAPI::Device](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3ADevice) for the device `$ordinal` (default: 0),
+    retaining its primary context.
 
-    Launches the kernel `$function` in `$code`, which is either a program from
-    `compile` or the path of a PTX, cubin or fatbin file. Files and functions are
-    looked up once and cached.
+- `CUDA::DriverAPI->device_count`
 
-    Each element of `@args` is a [CUDA::DriverAPI::Buffer](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3ABuffer), a device pointer, or
-    a `[ $type => $value ]` pair passed by value, where `$type` is one of
-    `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `f32`, `f64`
-    and `ptr`. A buffer must come from this object and not be freed yet.
+    The number of CUDA devices.
 
-    With a driver for CUDA 12.4 or later, `run` croaks when an argument is
-    missing or shorter than its kernel parameter (4 bytes for `i32`, 8 for a
-    buffer, ...). Older drivers launch without this check, and such an argument
-    then makes the kernel read beyond it.
+- `CUDA::DriverAPI->driver_version`
 
-    `@config` is
-    `(gridDimX, gridDimY, gridDimZ, blockDimX, blockDimY, blockDimZ, sharedMemBytes)`;
-    omitted values default to `(1, 1, 1, 1, 1, 1, 0)`. The sizes must be integers
-    from 1 to 4294967295, and `sharedMemBytes` from 0.
+    The CUDA version the driver supports, as `($major, $minor)`, e.g.
+    `(13, 0)`.
 
-    The launch is asynchronous: `run` returns without waiting for the kernel.
-    Reading memory back, freeing it, `destroy` and `synchronize` wait for it, and
-    an error raised by the kernel is reported by the next of these calls.
+- `CUDA::DriverAPI->nvrtc_version`
 
-- `$ctx->synchronize`
-
-    Waits until all launched kernels have finished.
-
-- `$ctx->destroy`
-
-    Waits for pending work, frees all memory and loaded code, and releases the
-    primary context. Called automatically when the object and every buffer and
-    program created from it have gone out of scope.
-
-## Raw device pointers
-
-These methods work with plain device pointers instead of buffer objects.
-Memory allocated by `malloc` is not freed automatically before `destroy`.
-
-- `$ctx->malloc($bytes)`
-
-    Allocates `length($bytes)` bytes of device memory and returns the device
-    pointer. The content is not copied; use `transfer_h2d`.
-
-- `$ctx->free($ptr)`
-
-    Frees device memory allocated by `malloc`.
-
-- `$ctx->transfer_h2d($bytes, $ptr)`
-
-    Copies `$bytes` to the device memory `$ptr`.
-
-- `$ctx->transfer_d2h($ptr [, $size])`
-
-    Returns `$size` bytes copied from the device memory `$ptr`. `$size` defaults
-    to the size of the allocation.
-
-- `$ctx->transfer_d2h($ptr, \$buffer)`
-
-    Copies `length($buffer)` bytes from the device memory `$ptr` into `$buffer`.
-
-Transfers into and out of memory allocated by `malloc` croak when they would
-run past the end of the allocation.
+    The version of NVRTC the module uses, as `($major, $minor)`.
 
 # PERFORMANCE
 
-- `run`, `fill` and the copies queued before them do not wait for the GPU.
-Launch as many kernels as needed and read the results once at the end;
-reading waits for everything launched before it.
+- Kernel launches, `fill` and the copies queued before them do not wait for
+the GPU. Launch as many kernels as needed and read the results once at the
+end; reading waits for everything launched before it.
 - Use `write_array` and `read_array` for nested Perl arrays instead of
 `pack`/`unpack`: they convert in C and avoid an intermediate string. Pass
 `into` to `read_array` in loops to reuse the same Perl array.
@@ -159,16 +102,19 @@ they are copied without any conversion. For 1024x1024 f32 on an RTX 4070,
 `write_array` takes about 0.25 ms with an ndarray against 2.3 ms with a
 nested array, and `read_array` into an ndarray 0.4 ms against 4.5 ms.
 - Use `fill` instead of writing a string of zeros to initialize output buffers.
+- Look kernels up once and reuse them (`configure` returns a reusable
+launcher), rather than calling `kernel` before every launch.
 - NVRTC takes a noticeable time on the first compile. Save `$program->image`
 to a file keyed by `compute_capability` and `load` it in later runs; see
 `eg/matmul.pl`.
 
 # ERRORS
 
-Every method croaks on failure. Errors from the driver read
-`CUDA error at <call>: <name> (<code>): <description>`,
-e.g. `CUDA error at LibraryGetKernel: CUDA_ERROR_NOT_FOUND (500): named
-symbol not found`, and NVRTC compile errors include the compiler log.
+Invalid arguments croak with a message before any driver call. Errors from
+the driver and from NVRTC die with a [CUDA::DriverAPI::Error](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AError), which
+stringifies to e.g. `CUDA error at LibraryGetKernel: CUDA_ERROR_NOT_FOUND
+(500): named symbol not found at script.pl line 12.` and has methods for the
+error name, code and compiler log.
 
 Because launches are asynchronous, an error raised while a kernel runs (such
 as an illegal memory access) is reported by the next call that waits for the
@@ -177,8 +123,8 @@ object for that device, stays unusable for the rest of the process.
 
 # THREADS
 
-Objects are not cloned into new Perl ithreads; create a new object in each
-thread instead.
+Objects are not cloned into new Perl ithreads; create a new device object in
+each thread instead.
 
 After `fork`, the child cannot use the parent's objects: their methods croak,
 and when they go away in the child, they release nothing, leaving the parent's
@@ -190,10 +136,10 @@ process that has already used it.
 
 Requirements: Perl 5.40 or later and the CUDA Toolkit 12.0 or later including
 NVRTC (`cuda.h`, `nvrtc.h` and `libnvrtc`) to build; an NVIDIA driver for
-CUDA 12.0 or later to run kernels. The driver's `libcuda` is loaded when
-`new` is first called, so the module builds and loads without it (for example
-in a container build stage), and `new` then croaks with
-`CUDA driver not found: ...`.
+CUDA 12.0 or later to run kernels. The driver's `libcuda` is loaded when a
+device is first used, so the module builds and loads without it (for example
+in a container build stage), and `CUDA::DriverAPI->device` then croaks
+with `CUDA driver not found: ...`.
 
     cpanm CUDA::DriverAPI
 
@@ -233,7 +179,6 @@ skipped when no CUDA device is available.
 
 # SEE ALSO
 
-[CUDA::DriverAPI::Buffer](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3ABuffer), [CUDA::DriverAPI::Program](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AProgram),
 [CUDA Driver API](https://docs.nvidia.com/cuda/cuda-driver-api/),
 [NVRTC](https://docs.nvidia.com/cuda/nvrtc/)
 

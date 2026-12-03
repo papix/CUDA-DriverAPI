@@ -5,37 +5,33 @@ use File::Spec;
 
 use CUDA::DriverAPI;
 
-skip_all "CUDA device is not available: $@" unless eval { CUDA::DriverAPI->new };
+skip_all "CUDA device is not available: $@" unless eval { CUDA::DriverAPI->device };
 
-my $max       = 10;
-my $max_data  = pack('i',  $max);
-my $host_data = pack('f*', 1 .. $max);
-my $path      = File::Spec->catfile($FindBin::Bin, qw/ ptx 01_simple.ptx /);
+my $max  = 10;
+my $path = File::Spec->catfile($FindBin::Bin, qw/ ptx 01_simple.ptx /);
+my $dev  = CUDA::DriverAPI->device;
 
-my $ctx = CUDA::DriverAPI->new;
+my @buffers = map { $dev->buffer(data => pack('f*', 1 .. $max)) } 1 .. 3;
+my $count   = $dev->buffer(data => pack('i', $max));
 
-my @dev_ptrs = map { $ctx->malloc($host_data) } 1 .. 3;
-my $int_ptr  = $ctx->malloc($max_data);
+subtest 'run a kernel from a PTX file' => sub {
+    my $program = $dev->load_file($path);
+    isa_ok $program, 'CUDA::DriverAPI::Program';
+    is $program->image, undef, 'no image for a file';
 
-$ctx->transfer_h2d($host_data, $dev_ptrs[0]);
-$ctx->transfer_h2d($host_data, $dev_ptrs[1]);
-$ctx->transfer_h2d($max_data,  $int_ptr);
-
-subtest 'Run successfully' => sub {
-    $ctx->run($path, 'kernel_sum', [ @dev_ptrs, $int_ptr ], [$max]);
-
-    my $result = pack('f*', (0) x $max);
-    $ctx->transfer_d2h($dev_ptrs[2], \$result);
-
-    is [ unpack('f*', $result) ], [ map { $_ * 2 } 1 .. $max ];
+    $program->kernel('kernel_sum')->launch(grid => $max, block => 1, args => [ @buffers, $count ]);
+    is [ unpack('f*', $buffers[2]->read) ], [ map { $_ * 2 } 1 .. $max ];
 };
 
-subtest 'Run again with the cached library and function' => sub {
-    $ctx->run($path, 'kernel_sum', [ @dev_ptrs, $int_ptr ], [$max]);
+subtest 'kernels can be launched again' => sub {
+    my $kernel = $dev->load_file($path)->kernel('kernel_sum');
+    $buffers[2]->fill;
+    $kernel->launch(grid => [$max], block => [1], args => [ @buffers, $count ]) for 1 .. 2;
+    is [ unpack('f*', $buffers[2]->read) ], [ map { $_ * 2 } 1 .. $max ];
+};
 
-    is [ unpack('f*', $ctx->transfer_d2h($dev_ptrs[2])) ],          [ map { $_ * 2 } 1 .. $max ];
-    is [ keys %{ $ctx->{libraries} } ],                             [$path];
-    is [ keys %{ $ctx->{functions}{ $ctx->{libraries}{$path} } } ], ['kernel_sum'];
+subtest 'missing files' => sub {
+    like dies { $dev->load_file(File::Spec->catfile($FindBin::Bin, 'no_such.ptx')) }, qr/No such file: .*no_such\.ptx/;
 };
 
 done_testing;

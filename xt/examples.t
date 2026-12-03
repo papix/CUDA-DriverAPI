@@ -6,7 +6,7 @@ use IPC::Open3 qw(open3);
 
 use CUDA::DriverAPI;
 
-skip_all "CUDA device is not available: $@" unless eval { CUDA::DriverAPI->new };
+skip_all "CUDA device is not available: $@" unless eval { CUDA::DriverAPI->device };
 
 # Run the examples in eg/ with small inputs so that the documentation stays
 # working code.
