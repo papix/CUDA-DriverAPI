@@ -33,6 +33,7 @@ sub fill ($self, $value = 0, %args) {
         Carp::croak("Invalid byte: " . ($value // 'undef'))
             unless defined $value && $value =~ /\A[0-9]+\z/ && $value <= 255;
         my $device = $self->_device;
+        CUDA::DriverAPI::Graph::_keep($self);
         CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, $value, $self->{size},
             $device->_stream_handle($args{stream}))
             if $self->{size};
@@ -52,6 +53,7 @@ sub fill ($self, $value = 0, %args) {
     my $device = $self->_device;
     my $stream = $device->_stream_handle($args{stream});
     return $self unless $self->{size};
+    CUDA::DriverAPI::Graph::_keep($self);
 
     if ($width == 1) {
         CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, ord $bytes, $self->{size}, $stream);
@@ -82,9 +84,11 @@ sub copy_from ($self, $src, %args) {
         # (easy to ask for with slices of one buffer).
         Carp::croak("The source and target of the copy overlap")
             if $from < $self->{ptr} + $size && $self->{ptr} < $from + $size;
+        CUDA::DriverAPI::Graph::_keep($self, $src);
         CUDA::DriverAPI::_copy_d2d($device->_context, $self->{ptr}, $from, $size, $stream);
     }
     else {
+        CUDA::DriverAPI::Graph::_keep($self, $src);
         CUDA::DriverAPI::_copy_h2d_async($device->_context, $self->{ptr}, $src->_host_ptr($device), $size, $stream);
     }
     return $self;
@@ -103,6 +107,7 @@ sub copy_to ($self, $dst, %args) {
     my $size   = CUDA::DriverAPI::Device::_size($args{size} // $self->{size}, 'size');
     $self->_check_range(0, $size);
     $dst->_check_range(0, $size);
+    CUDA::DriverAPI::Graph::_keep($self, $dst);
     CUDA::DriverAPI::_copy_d2h_async($device->_context, $dst->_host_ptr($device),
         $self->{ptr}, $size, $device->_stream_handle($args{stream}))
         if $size;
@@ -149,7 +154,13 @@ sub _kernel_ptr ($self, $device) {
     return $self->{ptr};
 }
 
-sub _check_stream ($self, $stream) { return }
+# Copies from and to Perl data go through memory that is gone when the call
+# returns, so a graph could not replay them.
+sub _check_stream ($self, $stream) {
+    Carp::croak("Perl data cannot be copied during a capture; use copy_from and copy_to with a host buffer")
+        if $CUDA::DriverAPI::Graph::KEEP;
+    return;
+}
 
 sub _put ($self, $data, $offset, $stream) {
     my $device = $self->_device;

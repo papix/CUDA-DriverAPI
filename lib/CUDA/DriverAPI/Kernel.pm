@@ -187,6 +187,8 @@ sub _launch ($self, $config, $values, $stream, $cooperative = false) {
         }
     }
 
+    CUDA::DriverAPI::Graph::_keep($self->{program}, map { ref $_ eq 'ARRAY' ? @$_ : $_ } @$values)
+        if $CUDA::DriverAPI::Graph::KEEP;
     CUDA::DriverAPI::_launch(
         $device->_context, $self->{function}, \@packed, $config,
         $device->_stream_handle($stream),

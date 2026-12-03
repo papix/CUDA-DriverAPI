@@ -24,6 +24,7 @@ my %args = (
 
     requires => {
         'Carp' => '0',
+        'Scalar::Util' => '0',
         'XSLoader' => '0',
         'perl' => 'v5.40.0',
     },

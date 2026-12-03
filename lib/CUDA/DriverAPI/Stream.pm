@@ -15,17 +15,23 @@ sub priority     ($self) { return $self->{priority} }
 sub non_blocking ($self) { return $self->{non_blocking} }
 
 sub synchronize ($self) {
+    CUDA::DriverAPI::Graph::_refuse('Synchronizing');
     my $device = $self->_device;
     CUDA::DriverAPI::_stream_synchronize($device->_context, $self->{handle});
     return;
 }
 
 sub is_done ($self) {
+    CUDA::DriverAPI::Graph::_refuse('Querying a stream');
     my $device = $self->_device;
     return CUDA::DriverAPI::_stream_query($device->_context, $self->{handle}) ? true : false;
 }
 
 sub wait_for ($self, $event) {
+    Carp::croak("During a capture, work must go to the capturing stream")
+        if defined $CUDA::DriverAPI::Graph::CAPTURE_STREAM
+        && $self->{handle} != $CUDA::DriverAPI::Graph::CAPTURE_STREAM;
+    CUDA::DriverAPI::Graph::_keep($event) if $CUDA::DriverAPI::Graph::KEEP;
     my $device = $self->_device;
     CUDA::DriverAPI::_stream_wait_event($device->_context, $self->{handle}, _event_handle($event, $device));
     return $self;
@@ -36,6 +42,54 @@ sub record ($self, $event = undef) {
     $event //= $device->event;
     $event->record($self);
     return $event;
+}
+
+sub capture ($self, $code) {
+    Carp::croak("Expected a code reference") unless ref $code eq 'CODE';
+    my $device = $self->_device;
+    my $ctx    = $device->_context;
+    Carp::croak("A capture is already running; captures cannot nest") if $CUDA::DriverAPI::Graph::KEEP;
+    my %keep;
+
+    CUDA::DriverAPI::_stream_begin_capture($ctx, $self->{handle});
+    my $error;
+    try {
+        local $CUDA::DriverAPI::Graph::KEEP           = \%keep;
+        local $CUDA::DriverAPI::Graph::CAPTURE_STREAM = $self->{handle};
+        $device->with_stream($self, $code);
+    }
+    catch ($e) {
+        $error = $e;
+    }
+
+    # End the capture in every case, so that the stream is usable again.
+    my $graph;
+    try {
+        $graph = CUDA::DriverAPI::_stream_end_capture($ctx, $self->{handle});
+    }
+    catch ($e) {
+        $error //= $e;
+    }
+    if (defined $error) {
+        CUDA::DriverAPI::_graph_destroy($ctx, $graph) if $graph;
+        die $error;
+    }
+
+    my $exec;
+    try {
+        $exec = CUDA::DriverAPI::_graph_instantiate($ctx, $graph);
+    }
+    catch ($e) {
+        CUDA::DriverAPI::_graph_destroy($ctx, $graph);
+        die $e;
+    }
+    my $handles = [ $graph, $exec ];
+    my $key     = "graph:$exec";
+    return CUDA::DriverAPI::Graph->_new(
+        $device, $handles, $key,
+        $device->_own_resource($key, \&CUDA::DriverAPI::Graph::_destroy_handles, $handles),
+        [ values %keep ]
+    );
 }
 
 sub release ($self) {
@@ -131,6 +185,20 @@ end of the stream and returns it.
 
 Makes later work on the stream wait until C<$event> has completed, without
 blocking Perl. Returns the stream.
+
+=item C<< $stream->capture(sub { ... }) >>
+
+Records instead of runs: calls the code with this stream as the current
+stream, records the kernel launches, fills and copies it queues, and returns
+a L<CUDA::DriverAPI::Graph> that replays them. Nothing runs during the
+capture.
+
+Inside the code, use buffers, host buffers and kernels created beforehand.
+Allocating, freeing, synchronizing, copying from or to Perl data, queuing
+work on another stream, launching a graph and starting another capture are
+not allowed (they croak); use C<copy_from> and C<copy_to> with a
+L<CUDA::DriverAPI::HostBuffer> for data. If the code dies, the capture is
+discarded and the error rethrown.
 
 =item C<< $stream->priority >>
 

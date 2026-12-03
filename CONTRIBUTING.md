@@ -55,7 +55,7 @@ surrounding style and `.editorconfig`.
 | `lib/CUDA/DriverAPI.pm` | Class methods (`device`, versions) and the main POD |
 | `lib/CUDA/DriverAPI/Device.pm` | Primary context, allocation and code loading, `destroy` |
 | `lib/CUDA/DriverAPI/Memory.pm`, `Buffer.pm`, `HostBuffer.pm` | Shared byte and array access; device memory; pinned host memory |
-| `lib/CUDA/DriverAPI/Stream.pm`, `Event.pm` | Streams (and `with_stream` in `Device.pm`), events |
+| `lib/CUDA/DriverAPI/Stream.pm`, `Event.pm`, `Graph.pm` | Streams (and `with_stream` in `Device.pm`), events, captured graphs |
 | `lib/CUDA/DriverAPI/Program.pm`, `Kernel.pm` | Loaded code, kernel launches and argument packing |
 | `lib/CUDA/DriverAPI/Error.pm` | Exception objects for driver and NVRTC errors |
 | `lib/CUDA/DriverAPI/Constants.pm` | Attribute and limit names, generated from `cuda.h` by `author/gen-constants.pl` |

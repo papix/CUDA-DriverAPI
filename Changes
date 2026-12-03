@@ -52,6 +52,12 @@ Revision history for Perl extension CUDA-DriverAPI
       dynamic shared memory), max_active_blocks and suggested_block_size
       (occupancy), and cooperative launches
     - Buffer->fill(value, type => ...) fills 2- and 4-byte elements
+    - Stream->capture records kernel launches, fills and copies into a
+      CUDA::DriverAPI::Graph, replayed with Graph->launch; the graph keeps
+      the objects it uses alive
+    - Device->link_code links relocatable device code (CUDA sources compiled
+      with -rdc, PTX, cubin, fatbin, objects, libraries) with cuLink*
+    - Device->managed_buffer allocates managed (unified) memory
     - Bounds-check every transfer against the buffer
     - Objects are not cloned into ithreads (CLONE_SKIP) and do nothing in a
       forked child: methods croak, and nothing is released through the
