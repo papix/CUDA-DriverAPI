@@ -43,6 +43,15 @@ Revision history for Perl extension CUDA-DriverAPI
     - Device->host_buffer allocates page-locked host memory
       (CUDA::DriverAPI::HostBuffer) for asynchronous Buffer->copy_from and
       copy_to, which also copy between device buffers
+    - Device->attribute, uuid, pci_bus_id and limit; attribute and limit
+      names in CUDA::DriverAPI::Constants, generated from cuda.h
+    - Program->global for __device__/__constant__ variables;
+      compile(name_expressions => [...]) for template kernels, with
+      Program->lowered_names and load(lowered_names => ...) for cached images
+    - Kernel->attribute/set_attribute, max_dynamic_shared (more than 48 KB of
+      dynamic shared memory), max_active_blocks and suggested_block_size
+      (occupancy), and cooperative launches
+    - Buffer->fill(value, type => ...) fills 2- and 4-byte elements
     - Bounds-check every transfer against the buffer
     - Objects are not cloned into ithreads (CLONE_SKIP) and do nothing in a
       forked child: methods croak, and nothing is released through the

@@ -14,4 +14,4 @@ repos:
         entry: sh -c 'for f; do perltidy --profile=.perltidyrc --assert-tidy --standard-error-output --standard-output "$f" >/dev/null || exit 1; done' --
         language: system
         files: '\.(pm|pl|t)$'
-        exclude: '^Build\.PL$'
+        exclude: '^(Build\.PL|lib/CUDA/DriverAPI/Constants\.pm)$'

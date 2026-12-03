@@ -8,6 +8,7 @@ use XSLoader;
 XSLoader::load(__PACKAGE__, $VERSION);
 
 use CUDA::DriverAPI::Error;
+use CUDA::DriverAPI::Constants;
 use CUDA::DriverAPI::Device;
 use CUDA::DriverAPI::Memory;
 use CUDA::DriverAPI::Buffer;

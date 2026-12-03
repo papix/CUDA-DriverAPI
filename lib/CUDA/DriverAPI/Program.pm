@@ -7,7 +7,7 @@ our $VERSION = "0.02";
 # Created by CUDA::DriverAPI::Device->compile, ->load and ->load_file. Like a
 # buffer, it keeps its device object alive and unloads its code when it goes
 # away; its kernels keep it alive in turn.
-sub _new ($class, $device, $library, $key, $token, $image, $log) {
+sub _new ($class, $device, $library, $key, $token, $image, $log, $lowered) {
     return bless {
         device    => $device,
         library   => $library,
@@ -15,12 +15,15 @@ sub _new ($class, $device, $library, $key, $token, $image, $log) {
         token     => $token,
         image     => $image,
         log       => $log,
+        lowered   => $lowered // {},    # name expression => lowered (mangled) name
         functions => {},    # kernel name => [ CUfunction, parameter sizes or undef ]
     }, $class;
 }
 
 sub log   ($self) { return $self->{log} }
 sub image ($self) { return $self->{image} }
+
+sub lowered_names ($self) { return { %{ $self->{lowered} } } }
 
 sub device ($self) {
     return $self->{device} // Carp::croak("The program has already been released");
@@ -31,13 +34,23 @@ sub kernel ($self, $name, %args) {
     CUDA::DriverAPI::Device::_check_keys(\%args, qw(signature));
 
     my $device = $self->_device;
+    my $symbol = $self->{lowered}{$name} // $name;
     my ($function, $sizes) = @{
-        $self->{functions}{$name} //= do {
-            my $function = CUDA::DriverAPI::_get_function($device->_context, $self->{library}, $name);
+        $self->{functions}{$symbol} //= do {
+            my $function = CUDA::DriverAPI::_get_function($device->_context, $self->{library}, $symbol);
             [ $function, CUDA::DriverAPI::_param_sizes($device->_context, $function) ];
         }
     };
     return CUDA::DriverAPI::Kernel->_new($self, $name, $function, $sizes, $args{signature});
+}
+
+sub global ($self, $name) {
+    Carp::croak("A variable name is required") unless defined $name && length $name;
+    my $device = $self->_device;
+    my ($ptr, $size) =
+        CUDA::DriverAPI::_library_global($device->_context, $self->{library},
+        $self->{lowered}{$name} // $self->{lowered}{"&$name"} // $name);
+    return CUDA::DriverAPI::Buffer->_new($device, $ptr, $size, program => $self);
 }
 
 sub release ($self) {
@@ -93,10 +106,23 @@ code is unloaded when the object and its kernels have gone out of scope.
 =item C<< $program->kernel($name, signature => \@types) >>
 
 Looks up the kernel C<$name> and returns a L<CUDA::DriverAPI::Kernel>.
-Kernels compiled from CUDA C++ must be declared C<extern "C"> to be found by
-their plain name. C<signature> is optional; see
-L<CUDA::DriverAPI::Kernel/Arguments>. Looking up the same name again is
-cheap.
+Kernels compiled from CUDA C++ are found by their plain name when declared
+C<extern "C">, and by a name expression given to
+L<CUDA::DriverAPI::Device/compile> (e.g. C<< 'scale<float>' >>) otherwise.
+C<signature> is optional; see L<CUDA::DriverAPI::Kernel/Arguments>. Looking
+up the same name again is cheap.
+
+=item C<< $program->global($name) >>
+
+Returns a L<CUDA::DriverAPI::Buffer> for the C<__device__> or C<__constant__>
+variable C<$name> (or a name expression such as C<'&table'>; C<'table'> also
+finds C<'&table'>). Write it before launching kernels that read it. The
+buffer keeps the program loaded and is not freed separately.
+
+=item C<< $program->lowered_names >>
+
+A hash reference from each name expression to its mangled name, to save with
+the image and pass to L<CUDA::DriverAPI::Device/load>.
 
 =item C<< $program->log >>
 

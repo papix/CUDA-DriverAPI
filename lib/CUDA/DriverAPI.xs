@@ -46,7 +46,12 @@ extern "C" {
     X(cuStreamCreateWithPriority) X(cuStreamDestroy) X(cuStreamSynchronize)     \
     X(cuStreamQuery) X(cuStreamWaitEvent) X(cuCtxGetStreamPriorityRange)        \
     X(cuEventCreate) X(cuEventDestroy) X(cuEventRecord) X(cuEventSynchronize)   \
-    X(cuEventQuery) X(cuEventElapsedTime)
+    X(cuEventQuery) X(cuEventElapsedTime)                                       \
+    X(cuLibraryGetGlobal) X(cuFuncGetAttribute) X(cuFuncSetAttribute)           \
+    X(cuOccupancyMaxActiveBlocksPerMultiprocessor)                              \
+    X(cuOccupancyMaxPotentialBlockSize) X(cuLaunchCooperativeKernel)            \
+    X(cuMemsetD16Async) X(cuMemsetD32Async) X(cuDeviceGetUuid)                  \
+    X(cuDeviceGetPCIBusId) X(cuCtxGetLimit) X(cuCtxSetLimit)
 
 #define CU_DECLARE(name) static __typeof__(&name) p_##name;
 CU_FUNCTIONS(CU_DECLARE)
@@ -784,6 +789,150 @@ CODE:
 }
 
 void
+_memset_wide(SV *ctx, SV *dev_ptr, UV pattern, int width, UV count, UV stream)
+CODE:
+{
+    /* count elements of width 2 or 4 bytes, each set to pattern. */
+    SET_CONTEXT(ctx);
+    if (width == 2) {
+        CHECK_CU(CU(cuMemsetD16Async)((CUdeviceptr)SvUV(dev_ptr), (unsigned short)pattern, (size_t)count,
+                                      STREAM(stream)), "MemsetD16Async");
+    }
+    else if (width == 4) {
+        CHECK_CU(CU(cuMemsetD32Async)((CUdeviceptr)SvUV(dev_ptr), (unsigned int)pattern, (size_t)count,
+                                      STREAM(stream)), "MemsetD32Async");
+    }
+    else {
+        croak("Invalid fill width: %d", width);
+    }
+}
+
+int
+_device_attribute(SV *ctx, int ordinal, int attribute)
+CODE:
+{
+    CUdevice dev;
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuDeviceGet)(&dev, ordinal), "DeviceGet");
+    CHECK_CU(CU(cuDeviceGetAttribute)(&RETVAL, (CUdevice_attribute)attribute, dev), "DeviceGetAttribute");
+}
+OUTPUT:
+    RETVAL
+
+SV *
+_device_uuid(SV *ctx, int ordinal)
+CODE:
+{
+    CUdevice dev;
+    CUuuid uuid;
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuDeviceGet)(&dev, ordinal), "DeviceGet");
+    CHECK_CU(CU(cuDeviceGetUuid)(&uuid, dev), "DeviceGetUuid");
+    RETVAL = newSVpvn(uuid.bytes, sizeof(uuid.bytes));
+}
+OUTPUT:
+    RETVAL
+
+SV *
+_device_pci_bus_id(SV *ctx, int ordinal)
+CODE:
+{
+    CUdevice dev;
+    char id[64];
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuDeviceGet)(&dev, ordinal), "DeviceGet");
+    CHECK_CU(CU(cuDeviceGetPCIBusId)(id, sizeof(id), dev), "DeviceGetPCIBusId");
+    RETVAL = newSVpv(id, 0);
+}
+OUTPUT:
+    RETVAL
+
+UV
+_get_limit(SV *ctx, int limit)
+CODE:
+{
+    size_t value;
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuCtxGetLimit)(&value, (CUlimit)limit), "CtxGetLimit");
+    RETVAL = (UV)value;
+}
+OUTPUT:
+    RETVAL
+
+void
+_set_limit(SV *ctx, int limit, UV value)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuCtxSetLimit)((CUlimit)limit, (size_t)value), "CtxSetLimit");
+}
+
+void
+_library_global(SV *ctx, SV *library, const char *name)
+PPCODE:
+{
+    CUdeviceptr ptr;
+    size_t bytes;
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuLibraryGetGlobal)(&ptr, &bytes, INT2PTR(CUlibrary, SvIV(library)), name), "LibraryGetGlobal");
+    EXTEND(SP, 2);
+    mPUSHu((UV)ptr);
+    mPUSHu((UV)bytes);
+}
+
+int
+_function_attribute(SV *ctx, SV *function, int attribute)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuFuncGetAttribute)(&RETVAL, (CUfunction_attribute)attribute, INT2PTR(CUfunction, SvIV(function))),
+             "FuncGetAttribute");
+}
+OUTPUT:
+    RETVAL
+
+void
+_set_function_attribute(SV *ctx, SV *function, int attribute, int value)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuFuncSetAttribute)(INT2PTR(CUfunction, SvIV(function)), (CUfunction_attribute)attribute, value),
+             "FuncSetAttribute");
+}
+
+int
+_occupancy_max_blocks(SV *ctx, SV *function, int block, UV shared)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuOccupancyMaxActiveBlocksPerMultiprocessor)(&RETVAL, INT2PTR(CUfunction, SvIV(function)), block,
+                                                             (size_t)shared),
+             "OccupancyMaxActiveBlocksPerMultiprocessor");
+}
+OUTPUT:
+    RETVAL
+
+void
+_occupancy_block_size(SV *ctx, SV *function, UV shared, int limit)
+PPCODE:
+{
+    int min_grid, block;
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuOccupancyMaxPotentialBlockSize)(&min_grid, &block, INT2PTR(CUfunction, SvIV(function)), NULL,
+                                                  (size_t)shared, limit),
+             "OccupancyMaxPotentialBlockSize");
+    EXTEND(SP, 2);
+    mPUSHi(min_grid);
+    mPUSHi(block);
+}
+
+void
 _copy_d2d(SV *ctx, SV *dst_ptr, SV *src_ptr, UV size, UV stream)
 CODE:
 {
@@ -1250,12 +1399,15 @@ PPCODE:
 }
 
 void
-_compile(const char *source, const char *name, AV *options)
+_compile(const char *source, const char *name, AV *options, AV *expressions)
 PPCODE:
 {
     nvrtcProgram prog;
-    nvrtcResult res;
+    nvrtcResult res = NVRTC_SUCCESS;
     SSize_t nopts = av_count(options);
+    SSize_t nexprs = av_count(expressions);
+    const char **exprs;
+    AV *lowered = (AV *)sv_2mortal((SV *)newAV());
     SSize_t i;
     const char **opts;
     size_t log_size = 0;
@@ -1271,15 +1423,38 @@ PPCODE:
         SV **v = av_fetch(options, i, FALSE);
         opts[i] = v ? SvPV_nolen(*v) : "";
     }
+    Newxz(exprs, nexprs ? nexprs : 1, const char *);
+    SAVEFREEPV(exprs);
+    for (i = 0; i < nexprs; i++) {
+        SV **v = av_fetch(expressions, i, FALSE);
+        exprs[i] = v ? SvPV_nolen(*v) : "";
+    }
     log = new_buffer(aTHX_ 0);
 
     CHECK_NVRTC(nvrtcCreateProgram(&prog, source, name, 0, NULL, NULL), "CreateProgram");
-    res = nvrtcCompileProgram(prog, (int)nopts, opts);
+    for (i = 0; i < nexprs && res == NVRTC_SUCCESS; i++) {
+        stage = "AddNameExpression";
+        res = nvrtcAddNameExpression(prog, exprs[i]);
+    }
+    if (res == NVRTC_SUCCESS) {
+        stage = "CompileProgram";
+        res = nvrtcCompileProgram(prog, (int)nopts, opts);
+    }
 
     if (nvrtcGetProgramLogSize(prog, &log_size) == NVRTC_SUCCESS && log_size > 1) {
         SvGROW(log, log_size);
         if (nvrtcGetProgramLog(prog, SvPVX(log)) == NVRTC_SUCCESS) {
             set_buffer_length(aTHX_ log, log_size - 1);
+        }
+    }
+
+    /* The lowered names belong to the program: copy them before it goes. */
+    for (i = 0; i < nexprs && res == NVRTC_SUCCESS; i++) {
+        const char *mangled;
+
+        stage = "GetLoweredName";
+        if ((res = nvrtcGetLoweredName(prog, exprs[i], &mangled)) == NVRTC_SUCCESS) {
+            av_push(lowered, newSVpv(mangled, 0));
         }
     }
 
@@ -1310,9 +1485,10 @@ PPCODE:
     }
     set_buffer_length(aTHX_ image, image_size);
 
-    EXTEND(SP, 2);
+    EXTEND(SP, 3);
     PUSHs(image);
     PUSHs(log);
+    mPUSHs(newRV_inc((SV *)lowered));
 }
 
 void
@@ -1374,7 +1550,7 @@ OUTPUT:
     RETVAL
 
 void
-_launch(SV *ctx, SV *function, AV *args, AV *config, UV stream)
+_launch(SV *ctx, SV *function, AV *args, AV *config, UV stream, int cooperative)
 CODE:
 {
     void **params;
@@ -1409,7 +1585,14 @@ CODE:
     /* Launched without waiting, on the given stream or (0) the legacy
      * default stream: later work on it orders itself after the kernel. */
     SET_CONTEXT(ctx);
-    CHECK_CU(CU(cuLaunchKernel)(INT2PTR(CUfunction, SvIV(function)),
-                            cnf[0], cnf[1], cnf[2], cnf[3], cnf[4], cnf[5], cnf[6],
-                            STREAM(stream), params, NULL), "LaunchKernel");
+    if (cooperative) {
+        CHECK_CU(CU(cuLaunchCooperativeKernel)(INT2PTR(CUfunction, SvIV(function)),
+                                               cnf[0], cnf[1], cnf[2], cnf[3], cnf[4], cnf[5], cnf[6],
+                                               STREAM(stream), params), "LaunchCooperativeKernel");
+    }
+    else {
+        CHECK_CU(CU(cuLaunchKernel)(INT2PTR(CUfunction, SvIV(function)),
+                                    cnf[0], cnf[1], cnf[2], cnf[3], cnf[4], cnf[5], cnf[6],
+                                    STREAM(stream), params, NULL), "LaunchKernel");
+    }
 }
