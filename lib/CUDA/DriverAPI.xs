@@ -124,11 +124,15 @@ load_driver(pTHX)
         croak("CUDA driver too old: version %d, CUDA 12.0 or later is required", driver_version);
     }
 
-    /* Asking for a version newer than the driver's is an error, so ask for
-     * the driver's version when the headers are newer. The entry points used
-     * here kept their ABI from CUDA 12.0 on. The legacy-stream variants keep
-     * the ordering that run() and fill() rely on (see AGENTS.md). */
-    version = driver_version < CUDA_VERSION ? driver_version : CUDA_VERSION;
+    /* Every entry point is asked for at CUDA 12.0, the minimum, and gets the
+     * ABI it had there. Asking for a newer version can return a different
+     * ABI under the same name: from 13.0 on, "cuCtxSynchronize" resolves to
+     * cuCtxSynchronize_v2(CUcontext), which a call without arguments passes
+     * garbage. The pointers are typed from the prototypes in cuda.h, so a
+     * function must keep its 12.0 signature there (or get a hand-written
+     * typedef, like cuFuncGetParamInfo below). The legacy-stream variants
+     * keep the ordering that run() and fill() rely on (see AGENTS.md). */
+    version = 12000;
     for (i = 0; i < sizeof(CU_TABLE) / sizeof(CU_TABLE[0]); i++) {
         CUdriverProcAddressQueryResult status;
 

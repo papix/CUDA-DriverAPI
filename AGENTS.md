@@ -29,7 +29,10 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   breaks every object in the process.
 - libcuda is never linked: call driver functions as `CU(cuName)(...)` and add
   any new one to `CU_FUNCTIONS` in the XS, which resolves it with
-  `cuGetProcAddress` when `new` first runs. A function newer than CUDA 12.0
+  `cuGetProcAddress` when `new` first runs. Every entry point is resolved at
+  version 12000 and must have its CUDA 12.0 signature in `cuda.h`: newer
+  versions can return another ABI under the same name (13.0's
+  `cuCtxSynchronize` takes a context). A function newer than CUDA 12.0
   (like `cuFuncGetParamInfo`, 12.4) must stay optional, with a hand-written
   typedef, so that the minimum toolkit and driver stay at 12.0.
 - Objects belong to the process that created them (`pid`): in a forked child,
