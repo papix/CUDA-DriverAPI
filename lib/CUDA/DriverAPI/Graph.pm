@@ -14,9 +14,20 @@ our $KEEP;
 # capture would run at once instead of being recorded.
 our $CAPTURE_STREAM;
 
+# The host buffers that captured copies read or write: host access to them
+# waits for each launch of the graph.
+our $COPIED;
+
 # Created by CUDA::DriverAPI::Stream->capture.
-sub _new ($class, $device, $handles, $key, $token, $keep) {
-    return bless { device => $device, handles => $handles, key => $key, token => $token, keep => $keep }, $class;
+sub _new ($class, $device, $handles, $key, $token, $keep, $copied) {
+    return bless {
+        device  => $device,
+        handles => $handles,
+        key     => $key,
+        token   => $token,
+        keep    => $keep,
+        copied  => $copied,
+    }, $class;
 }
 
 sub device ($self) { return $self->{device} // Carp::croak("The graph has already been released") }
@@ -27,10 +38,11 @@ sub launch ($self, %args) {
     my $device = $self->_device;
     $_->_device for grep { $_->can('_device') } @{ $self->{keep} };    # nothing it uses has been released
     my $stream = $device->_stream_handle($args{stream});
-    CUDA::DriverAPI::_graph_launch($device->_context, $self->{handles}[1], $stream);
 
     # Host buffers the graph copies from or to wait for it before host access.
-    $_->_mark_pending($device, $stream) for grep { $_->isa('CUDA::DriverAPI::HostBuffer') } @{ $self->{keep} };
+    $_->_prepare_pending($stream) for @{ $self->{copied} };
+    CUDA::DriverAPI::_graph_launch($device->_context, $self->{handles}[1], $stream);
+    $_->_mark_pending($stream) for @{ $self->{copied} };
 
     return $self;
 }
@@ -38,7 +50,7 @@ sub launch ($self, %args) {
 sub release ($self) {
     my $device = delete $self->{device} or return false;
     $device->_release_resource($self->{key}, $self->{token});
-    $self->{keep} = [];
+    $self->@{qw(keep copied)} = ([], []);
     return true;
 }
 

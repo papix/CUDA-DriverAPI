@@ -258,6 +258,16 @@ subtest 'host buffers wait for copies still using them' => sub {
     $host->write(pack('l', 5));    # must not change what is uploaded
     is unpack('l', $data->read(stream => $stream)), 77, 'a write waits for the upload';
     is $host->read_array(type => 'i32', dims => [1]), [5];
+
+    # Copies on two streams: the read waits for both, not only the last one.
+    my $fast  = $dev->stream(non_blocking => 1);
+    my $pair  = $dev->host_buffer(data => pack('l', 0));
+    my $other = $dev->buffer(size => 4);
+    $slow_set->launch(%one, args => [ $data, 33, $cycles ], stream => $stream);
+    $data->copy_to($pair, stream => $stream);    # download, after the slow kernel
+    $other->copy_from($pair, stream => $fast);    # upload on another stream, queued last
+    is unpack('l', $pair->read), 33, 'the read waited for the slow stream too';
+    ok $stream->is_done;
 };
 
 subtest 'release and destroy' => sub {

@@ -35,21 +35,37 @@ sub _device ($self) {
     return $device;
 }
 
-# The device, after any asynchronous copy from or to this memory has finished.
+# The device, after every asynchronous copy from or to this memory has
+# finished. A stream stays waited for until its event has synchronized, so an
+# error does not skip the wait next time.
 sub _ready ($self) {
     my $device = $self->_device;
-    CUDA::DriverAPI::_event_synchronize($device->_context, $self->{pending}{handle}) if delete $self->{waiting};
+    for my $handle (sort keys %{ $self->{waiting} }) {
+        CUDA::DriverAPI::_event_synchronize($device->_context, $self->{events}{$handle}{handle});
+        delete $self->{waiting}{$handle};
+    }
     return $device;
 }
 
-# Called after queuing a copy from or to this memory on stream $handle: host
-# access waits for it. During a capture nothing runs yet; Graph->launch marks
-# the buffer instead.
-sub _mark_pending ($self, $device, $handle) {
+# Asynchronous copies from or to this memory record an event on their stream
+# (one event per stream, so copies on several streams are all waited for).
+# _prepare_pending runs before the copy is queued, so that nothing can fail
+# after it; _mark_pending records the event once it is queued. During a
+# capture nothing runs yet: the buffer is noted for Graph->launch instead.
+sub _prepare_pending ($self, $handle) {
     return if $CUDA::DriverAPI::Graph::KEEP;
-    $self->{pending} //= $device->event(timing => 0);
-    CUDA::DriverAPI::_event_record($device->_context, $self->{pending}{handle}, $handle);
-    $self->{waiting} = true;
+    $self->{events}{$handle} //= $self->_device->event(timing => 0);
+    return;
+}
+
+sub _mark_pending ($self, $handle) {
+    if ($CUDA::DriverAPI::Graph::KEEP) {
+        $CUDA::DriverAPI::Graph::COPIED->{ refaddr $self } = $self if $CUDA::DriverAPI::Graph::COPIED;
+        return;
+    }
+    $self->_prepare_pending($handle);
+    CUDA::DriverAPI::_event_record($self->_device->_context, $self->{events}{$handle}{handle}, $handle);
+    $self->{waiting}{$handle} = true;
     return;
 }
 

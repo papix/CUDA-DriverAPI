@@ -422,8 +422,6 @@ sub _release_resource ($self, $key, $token) {
     return;
 }
 
-# The stream handle for a kernel launch, copy or fill: the given stream, the
-# current one (with_stream), or 0 for the legacy default stream.
 # Every method that queues device work (kernel launches, fills, device copies,
 # event records, waits) gets its stream handle here, with the objects the work
 # uses: during a capture the graph keeps them alive (CUDA::DriverAPI::Graph).
@@ -433,6 +431,8 @@ sub _queue ($self, $stream, @objects) {
     return $handle;
 }
 
+# The stream handle for device work: the given stream, the current one
+# (with_stream), or 0 for the legacy default stream.
 sub _stream_handle ($self, $stream) {
     my $handle = _resolve_stream($self, $stream);
     Carp::croak("During a capture, work must go to the capturing stream")

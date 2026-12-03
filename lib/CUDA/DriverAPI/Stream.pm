@@ -29,8 +29,8 @@ sub is_done ($self) {
 
 sub wait_for ($self, $event) {
     my $device = $self->_device;
-    my $handle = _event_handle($event, $device);
-    CUDA::DriverAPI::_stream_wait_event($device->_context, $device->_queue($self, $event), $handle);
+    my $stream = $device->_queue($self, $event);    # the capture check first
+    CUDA::DriverAPI::_stream_wait_event($device->_context, $stream, _event_handle($event, $device));
     return $self;
 }
 
@@ -46,13 +46,14 @@ sub capture ($self, $code) {
     my $device = $self->_device;
     my $ctx    = $device->_context;
     Carp::croak("A capture is already running; captures cannot nest") if $CUDA::DriverAPI::Graph::KEEP;
-    my %keep;
+    my (%keep, %copied);
 
     CUDA::DriverAPI::_stream_begin_capture($ctx, $self->{handle});
     my $error;
     try {
         local $CUDA::DriverAPI::Graph::KEEP           = \%keep;
         local $CUDA::DriverAPI::Graph::CAPTURE_STREAM = $self->{handle};
+        local $CUDA::DriverAPI::Graph::COPIED         = \%copied;
         $device->with_stream($self, $code);
     }
     catch ($e) {
@@ -85,7 +86,8 @@ sub capture ($self, $code) {
     return CUDA::DriverAPI::Graph->_new(
         $device, $handles, $key,
         $device->_own_resource($key, \&CUDA::DriverAPI::Graph::_destroy_handles, $handles),
-        [ values %keep ]
+        [ values %keep ],
+        [ values %copied ]
     );
 }
 
