@@ -1,5 +1,6 @@
 requires 'perl', '5.040000';
 requires 'Carp';
+requires 'Scalar::Util';
 requires 'XSLoader';
 
 # Optional: Buffer->write_array/read_array accept and return PDL ndarrays.
