@@ -21,6 +21,7 @@ my %SIZE  = map { $_ => length pack $FORMAT{$_}, 0 } keys %FORMAT;
 my @TYPES = (sort(keys %FORMAT), 'bytes');
 
 my $MAX_DIM = 4294967295;
+my $INT_MAX = 2147483647;    # the C int parameters of the occupancy and attribute calls
 
 # Created by CUDA::DriverAPI::Program->kernel. Keeps its program alive.
 sub _new ($class, $program, $name, $function, $sizes, $signature) {
@@ -61,7 +62,8 @@ sub set_attribute ($self, $name, $value) {
     my $device = $self->{program}->_device;
     my $attribute =
         CUDA::DriverAPI::Device::_constant(\%CUDA::DriverAPI::Constants::FUNCTION_ATTRIBUTE, 'kernel attribute', $name);
-    Carp::croak("Invalid attribute value: " . ($value // 'undef')) unless defined $value && $value =~ /\A-?[0-9]+\z/;
+    Carp::croak("Invalid attribute value: " . ($value // 'undef'))
+        unless defined $value && $value =~ /\A-?[0-9]+\z/ && $value >= -$INT_MAX - 1 && $value <= $INT_MAX;
     CUDA::DriverAPI::_set_function_attribute($device->_context, $self->{function}, $attribute, $value);
     return $self;
 }
@@ -82,6 +84,7 @@ sub suggested_block_size ($self, %args) {
     CUDA::DriverAPI::Device::_check_keys(\%args, qw(shared max_block));
     my $shared = CUDA::DriverAPI::Device::_size($args{shared}    // 0, 'shared memory size');
     my $limit  = CUDA::DriverAPI::Device::_size($args{max_block} // 0, 'block size limit');
+    Carp::croak("Invalid block size limit: $limit") if $limit > $INT_MAX;
     my $device = $self->{program}->_device;
     my ($min_grid, $block) =
         CUDA::DriverAPI::_occupancy_block_size($device->_context, $self->{function}, $shared, $limit);
@@ -97,6 +100,7 @@ sub _block_threads ($block) {
         $threads *= $dim;
     }
     Carp::croak("block must have 1 to 3 sizes") unless @dims >= 1 && @dims <= 3;
+    Carp::croak("A block of $threads threads is too large") if $threads > $INT_MAX;
     return $threads;
 }
 
@@ -306,7 +310,9 @@ C<shared_size_bytes> (see L<CUDA::DriverAPI::Constants>), or its number.
 
 =item C<< $kernel->set_attribute($name, $value) >>
 
-Sets a kernel attribute and returns the kernel.
+Sets a kernel attribute and returns the kernel. Attributes belong to the
+function in its program, so they apply to every kernel object looked up under
+the same name in that program.
 
 =item C<< $kernel->max_dynamic_shared($bytes) >>
 

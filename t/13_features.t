@@ -25,8 +25,12 @@ subtest 'device attributes and identity' => sub {
 subtest 'context limits' => sub {
     my $old = $dev->limit('printf_fifo_size');
     ok $old > 0, "printf_fifo_size: $old";
-    is $dev->limit(printf_fifo_size => 2 * $old), 2 * $old, 'set and return the new value';
+
+    # The driver may round the size up; restore it either way.
+    my $new   = eval { $dev->limit(printf_fifo_size => 2 * $old) };
+    my $error = $@;
     $dev->limit(printf_fifo_size => $old);
+    ok defined $new && $new >= 2 * $old, 'set and return the new value' or diag $error;
     like dies { $dev->limit('no_such_limit') },  qr/Unknown limit: no_such_limit/;
     like dies { $dev->limit(stack_size => -1) }, qr/Invalid limit value: -1/;
 };
@@ -85,6 +89,8 @@ CUDA
 
     like dies { $dev->compile('int x;', name_expressions => 'x') }, qr/name_expressions must be an array reference/;
     like dies { $dev->compile('int x;', name_expressions => ['missing<int>']) }, qr/NVRTC error at/;
+    like dies { $dev->compile('int x;', name_expressions => [undef]) },          qr/Invalid name expression: undef/;
+    like dies { $dev->compile('int x;', name_expressions => ['']) },             qr/Invalid name expression: /;
     like dies { $dev->load($program->image, lowered_names => []) }, qr/lowered_names must be a hash reference/;
 };
 
@@ -110,6 +116,17 @@ CUDA
     $kernel->launch(grid => 1, block => $n, shared => 4 * $n, args => [ $data, $n ]);
     is $data->read_array(type => 'i32', dims => [$n]), [ reverse 0 .. $n - 1 ];
 
+    my $blocks = $kernel->max_active_blocks(block => 256, shared => 1024);
+    ok $blocks >= 1, "max_active_blocks: $blocks";
+    my ($block, $min_grid) = $kernel->suggested_block_size(shared => 0);
+    ok $block >= 32 && $min_grid >= 1, "suggested_block_size: $block threads, grid of at least $min_grid";
+    ok scalar($kernel->suggested_block_size(max_block => 64)) <= 64, 'max_block';
+    like dies { $kernel->max_active_blocks(shared => 0) },               qr/block is required/;
+    like dies { $kernel->max_active_blocks(block => [ 65536, 65536 ]) }, qr/A block of 4294967296 threads is too large/;
+    like dies { $kernel->suggested_block_size(max_block => 5_000_000_000) }, qr/Invalid block size limit: 5000000000/;
+    like dies { $kernel->set_attribute(max_dynamic_shared_size_bytes => 3_000_000_000) },
+        qr/Invalid attribute value: 3000000000/;
+
     my $big = 64 * 1024;
     skip_all 'the device has less than 64 KB of shared memory per block'
         if $dev->attribute('max_shared_memory_per_block_optin') < $big;
@@ -117,15 +134,10 @@ CUDA
         qr/CUDA_ERROR_INVALID_VALUE/, 'more than 48 KB needs an opt-in';
     is $kernel->max_dynamic_shared($big), $kernel, 'max_dynamic_shared returns the kernel';
     is $kernel->attribute('max_dynamic_shared_size_bytes'), $big;
+    is $program->kernel('reverse')->attribute('max_dynamic_shared_size_bytes'), $big,
+        'attributes belong to the function, shared by its kernel objects';
     ok lives { $kernel->launch(grid => 1, block => $n, shared => $big, args => [ $data, $n ]); $dev->synchronize },
         'then it launches';
-
-    my $blocks = $kernel->max_active_blocks(block => 256, shared => 1024);
-    ok $blocks >= 1, "max_active_blocks: $blocks";
-    my ($block, $min_grid) = $kernel->suggested_block_size(shared => 0);
-    ok $block >= 32 && $min_grid >= 1, "suggested_block_size: $block threads, grid of at least $min_grid";
-    ok scalar($kernel->suggested_block_size(max_block => 64)) <= 64, 'max_block';
-    like dies { $kernel->max_active_blocks(shared => 0) }, qr/block is required/;
 };
 
 subtest 'cooperative launch' => sub {
@@ -165,8 +177,11 @@ subtest 'typed fill' => sub {
     like dies { $buffer->fill(1.5, type => 'f64') }, qr/fill cannot repeat the 8-byte f64 value 1.5/;
     like dies { $dev->buffer(size => 6)->fill(1, type => 'i32') },
         qr/The buffer of 6 bytes is not a whole number of i32 elements/;
-    like dies { $buffer->fill('x', type => 'f32') }, qr/Invalid f32 value: x/;
-    like dies { $buffer->fill(1,   type => 'ptr') }, qr/Unknown element type: ptr/;
+    like dies { $buffer->fill('x', type => 'f32') },            qr/Invalid f32 value: x/;
+    like dies { $buffer->fill(1, type => 'ptr') },              qr/Unknown element type: ptr/;
+    like dies { $buffer->fill(1, type => undef) },              qr/type must be an element type, not undef/;
+    like dies { $buffer->slice(2, 8)->fill(1, type => 'f32') }, qr/is not aligned to 4 bytes for f32/;
+    like dies { $buffer->fill(undef) },                         qr/Invalid byte: undef/;
     is $dev->buffer(size => 0)->fill(1, type => 'f32')->size, 0, 'empty buffers';
 };
 

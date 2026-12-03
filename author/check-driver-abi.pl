@@ -66,7 +66,8 @@ sub find_include () {
     unless (defined $explicit) {
         my @nvcc = grep { -x "$_/nvcc" } split /:/, $ENV{PATH} // '';
         @homes = (map { s{/bin\z}{}r } @nvcc);
-        push @homes, '/usr/local/cuda', reverse(sort glob '/usr/local/cuda-*'), '/opt/cuda';
+        push @homes, '/usr/local/cuda', reverse(sort { _version($a) <=> _version($b) } glob '/usr/local/cuda-*'),
+            '/opt/cuda';
         push @homes, $ENV{CONDA_PREFIX} if defined $ENV{CONDA_PREFIX};
         push @homes, '/usr';
     }
@@ -74,4 +75,10 @@ sub find_include () {
         return "$home/include" if -f "$home/include/cudaTypedefs.h";
     }
     return undef;
+}
+
+# cuda-12.10 sorts after cuda-12.9 and cuda-9.2.
+sub _version ($dir) {
+    my ($major, $minor) = $dir =~ /-(\d+)\.(\d+)\z/ or return 0;
+    return $major * 1000 + $minor;
 }

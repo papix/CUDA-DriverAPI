@@ -28,23 +28,29 @@ sub slice ($self, $offset, $size = undef) {
 
 sub fill ($self, $value = 0, %args) {
     CUDA::DriverAPI::Memory::_check_keys(\%args, qw(type stream));
-    my $device = $self->_device;
-    my $stream = $device->_stream_handle($args{stream});
 
-    unless (defined $args{type}) {
-        Carp::croak("Invalid byte: $value") unless $value =~ /\A[0-9]+\z/ && $value <= 255;
-        CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, $value, $self->{size}, $stream) if $self->{size};
+    unless (exists $args{type}) {
+        Carp::croak("Invalid byte: " . ($value // 'undef'))
+            unless defined $value && $value =~ /\A[0-9]+\z/ && $value <= 255;
+        my $device = $self->_device;
+        CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, $value, $self->{size},
+            $device->_stream_handle($args{stream}))
+            if $self->{size};
         return $self;
     }
 
     # The driver sets 1, 2 or 4 bytes at a time; an 8-byte value works when
     # its two halves are equal (e.g. 0).
-    my $bytes = CUDA::DriverAPI::Kernel::_pack_element($args{type}, $value);
-    $bytes = substr $bytes, 0, 4 if length $bytes == 8 && substr($bytes, 0, 4) eq substr($bytes, 4);
+    my $type  = $args{type} // Carp::croak("type must be an element type, not undef");
+    my $bytes = CUDA::DriverAPI::Kernel::_pack_element($type, $value);
+    my $size  = length $bytes;
+    $bytes = substr $bytes, 0, 4 if $size == 8 && substr($bytes, 0, 4) eq substr($bytes, 4);
     my $width = length $bytes;
-    Carp::croak("fill cannot repeat the 8-byte $args{type} value $value") if $width == 8;
-    Carp::croak("The buffer of $self->{size} bytes is not a whole number of $args{type} elements")
-        if $self->{size} % length CUDA::DriverAPI::Kernel::_pack_element($args{type}, 0);
+    Carp::croak("fill cannot repeat the 8-byte $type value $value")                          if $width == 8;
+    Carp::croak("The buffer of $self->{size} bytes is not a whole number of $type elements") if $self->{size} % $size;
+    Carp::croak("The buffer at $self->{ptr} is not aligned to $width bytes for $type")       if $self->{ptr} % $width;
+    my $device = $self->_device;
+    my $stream = $device->_stream_handle($args{stream});
     return $self unless $self->{size};
 
     if ($width == 1) {

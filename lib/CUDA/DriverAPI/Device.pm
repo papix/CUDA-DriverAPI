@@ -169,6 +169,10 @@ sub compile ($self, $source, %args) {
     Carp::croak("options must be an array reference") unless ref $options eq 'ARRAY';
     my $expressions = $args{name_expressions} // [];
     Carp::croak("name_expressions must be an array reference") unless ref $expressions eq 'ARRAY';
+    for my $expression (@$expressions) {
+        Carp::croak("Invalid name expression: " . ($expression // 'undef'))
+            unless defined $expression && !ref $expression && length $expression;
+    }
 
     my @options = @$options;
     push @options, $self->_default_arch
