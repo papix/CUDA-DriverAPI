@@ -3,7 +3,7 @@ use v5.40;
 use Carp ();
 use parent -norequire, 'CUDA::DriverAPI::Memory';
 
-our $VERSION = "0.02";
+our $VERSION = "v0.0.1";
 
 # Created by CUDA::DriverAPI::Device->buffer (token: owns its allocation),
 # ->wrap_buffer (external: owns nothing) and Buffer->slice (parent: a view

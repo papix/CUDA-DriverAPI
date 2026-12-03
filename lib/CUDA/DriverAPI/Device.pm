@@ -2,7 +2,7 @@ package CUDA::DriverAPI::Device;
 use v5.40;
 use Carp ();
 
-our $VERSION = "0.02";
+our $VERSION = "v0.0.1";
 
 # Created by CUDA::DriverAPI->device. Retains the device's primary context
 # and tracks what was allocated or loaded through it, so that destroy can

@@ -2,7 +2,7 @@ package CUDA::DriverAPI::Stream;
 use v5.40;
 use Carp ();
 
-our $VERSION = "0.02";
+our $VERSION = "v0.0.1";
 
 # Created by CUDA::DriverAPI::Device->stream. Keeps its device alive and
 # destroys the stream when it goes away (queued work still completes).

@@ -2,7 +2,7 @@ package CUDA::DriverAPI::Memory;
 use v5.40;
 use Carp ();
 
-our $VERSION = "0.02";
+our $VERSION = "v0.0.1";
 
 # The methods shared by device buffers (CUDA::DriverAPI::Buffer) and pinned
 # host buffers (CUDA::DriverAPI::HostBuffer): byte and array access with

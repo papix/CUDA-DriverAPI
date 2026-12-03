@@ -3,7 +3,7 @@ use v5.40;
 use Carp ();
 use parent -norequire, 'CUDA::DriverAPI::Memory';
 
-our $VERSION = "0.02";
+our $VERSION = "v0.0.1";
 
 # Created by CUDA::DriverAPI::Device->host_buffer: page-locked host memory,
 # which the device copies to and from asynchronously.
