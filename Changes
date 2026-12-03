@@ -4,57 +4,62 @@ Revision history for Perl extension CUDA-DriverAPI
 
     - First release to CPAN
     - Require Perl 5.40 and CUDA 12.0 or later, including NVRTC
-    - Use the device primary context and the cuLibrary* API to load kernels
-    - Add compile() to build CUDA C++ source at run time with NVRTC
-    - Add buffer() returning CUDA::DriverAPI::Buffer, freed automatically
-    - Add Buffer->write_array/read_array to convert nested arrays in C
-    - write_array/read_array also take and return PDL ndarrays (optional
-      dependency), copying their data without conversion
-    - Add Buffer->fill (cuMemsetD8Async)
-    - Add load() for compiled images and compute_capability()
-    - Add `device` option to new()
-    - run() launches asynchronously; add synchronize()
-    - run() takes scalar kernel arguments by value ([i32 => 10], [f32 => 1.5], ...)
-    - Cache loaded files and kernel functions per object
-    - transfer_d2h($ptr [, $size]) returns the bytes
-    - Bounds-check transfers against the allocation size
-    - Report CUDA errors with their names and descriptions
-    - Do not clone objects into ithreads (CLONE_SKIP)
-    - destroy() releases everything even when a step fails
-    - Fix out-of-bounds write when passing kernel arguments
-    - run() croaks on a missing argument or one shorter than its kernel
-      parameter, which made the kernel read past it (drivers for CUDA 12.4
-      or later)
-    - Objects do nothing in a forked child: methods croak, and nothing is
-      released through the parent's context
-    - buffer(size => 0) and buffer(data => '') create empty buffers
-    - run() checks launch config values (sizes 1 to 4294967295,
-      sharedMemBytes from 0) before loading anything, instead of truncating
-      them
-    - compile() looks up the device's architecture once per object, and
-      NVRTC errors name the step that failed
+    - Object API: CUDA::DriverAPI->device returns a CUDA::DriverAPI::Device
+      (the device's primary context), which allocates
+      CUDA::DriverAPI::Buffer objects and loads CUDA::DriverAPI::Program
+      objects, whose CUDA::DriverAPI::Kernel objects launch kernels. This
+      replaces new(), run($code, $name, ...), malloc/free and transfer_*
+    - Kernel->launch(grid =>, block =>, shared =>, args =>) and
+      Kernel->configure(...), which returns a reusable launcher
+    - Kernel arguments are buffers, [type => value] pairs or, for a kernel
+      looked up with signature => [...], plain values; a plain number
+      without a type croaks instead of being passed as a pointer. Types:
+      i8..u64, f32, f64, ptr, and bytes for packed structs
+    - With drivers for CUDA 12.4 or later, the number and size of the
+      arguments (and a signature) are checked against the kernel before the
+      launch
+    - Driver and NVRTC errors die with CUDA::DriverAPI::Error objects
+      (kind, call, code, name, description, compiler log), reported at the
+      caller's line
+    - Device: name, compute_capability, total_memory, memory_info,
+      synchronize, destroy; CUDA::DriverAPI->device_count, driver_version,
+      nvrtc_version
+    - Device->compile builds CUDA C++ source with NVRTC for the device's own
+      architecture and finds the toolkit headers (cuda_fp16.h,
+      cuda/std/...) without options; load and load_file take cubin, fatbin
+      or PTX
+    - Buffers are freed automatically; write/read with offsets, fill
+      (cuMemsetD8Async), slice for views, Device->wrap_buffer for memory
+      allocated elsewhere, and empty buffers
+    - Buffer->write_array/read_array convert nested arrays in C, and take and
+      return PDL ndarrays (optional dependency) without conversion
+    - Launches and fill are asynchronous on the legacy default stream; reads
+      wait for them
+    - Bounds-check every transfer against the buffer
+    - Objects are not cloned into ithreads (CLONE_SKIP) and do nothing in a
+      forked child: methods croak, and nothing is released through the
+      parent's context
+    - destroy releases everything even when a step fails
     - CUDA_ERROR_UNSUPPORTED_PTX_VERSION explains that the toolkit is newer
       than the driver
     - read_array croaks on dims such as [1e9, 0], which allocated a billion
       empty rows (empty arrays may have as many rows as the buffer has bytes,
       or 65536)
     - Load libcuda at run time, so the module builds and loads without an
-      NVIDIA driver; new() then explains what is missing
+      NVIDIA driver; device() then explains what is missing
+    - Resolve every driver entry point at its CUDA 12.0 ABI (with CUDA 13
+      headers, cuCtxSynchronize was called through the 13.0 variant that
+      takes a context)
     - Find the CUDA Toolkit without configuration (nvcc on PATH,
       /usr/local/cuda, /usr/local/cuda-X.Y, /opt/cuda, $CONDA_PREFIX, /usr);
       CUDA_HOME/CUDA_PATH pick a specific one. Without a toolkit, Build.PL
       stops with "OS unsupported"
-    - compile() finds the toolkit headers (cuda_fp16.h, cuda/std/...) without
-      options
     - compile() works with a toolkit outside the ld.so.conf paths (NVRTC finds
       libnvrtc-builtins through the module's DT_RPATH, which also takes
       precedence over LD_LIBRARY_PATH)
     - Tests use Test2::V0 and skip when no CUDA device is available
     - Add Perl::Critic author test
     - Replace Travis CI with GitHub Actions
-    - Fix driver calls with CUDA 13 headers: resolve every entry point at its
-      CUDA 12.0 ABI (cuCtxSynchronize was called through the 13.0 variant
-      that takes a context, with no argument)
 
 0.01 2013-11-22 (not released to CPAN)
 

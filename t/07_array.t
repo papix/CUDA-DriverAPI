@@ -3,9 +3,9 @@ use Test2::V0;
 
 use CUDA::DriverAPI;
 
-skip_all "CUDA device is not available: $@" unless eval { CUDA::DriverAPI->new };
+skip_all "CUDA device is not available: $@" unless eval { CUDA::DriverAPI->device };
 
-my $ctx = CUDA::DriverAPI->new;
+my $dev = CUDA::DriverAPI->device;
 
 subtest 'round trip of rank 1, 2 and 3' => sub {
     my $vector = [ 1 .. 5 ];
@@ -29,7 +29,7 @@ subtest 'round trip of rank 1, 2 and 3' => sub {
 
     for my $case ([ $vector, 1, [5] ], [ $matrix, 2, [ 3, 4 ] ], [ $cube, 3, [ 4, 3, 2 ] ]) {
         my ($array, $rank, $dims) = @$case;
-        my $buffer = $ctx->buffer(size => 4 * 24);
+        my $buffer = $dev->buffer(size => 4 * 24);
 
         is $buffer->write_array($array, type => 'i32', rank => $rank), $dims,  "rank $rank dims";
         is $buffer->read_array(type => 'i32', dims => $dims),          $array, "rank $rank values";
@@ -50,18 +50,18 @@ subtest 'element types' => sub {
         f64 => [  0.1,                     -1e300 ],
     );
     for my $type (sort keys %cases) {
-        my $buffer = $ctx->buffer(size => 16);
+        my $buffer = $dev->buffer(size => 16);
         $buffer->write_array($cases{$type}, type => $type);
         is $buffer->read_array(type => $type, dims => [2]), $cases{$type}, $type;
     }
 
-    my $buffer = $ctx->buffer(size => 16);
+    my $buffer = $dev->buffer(size => 16);
     $buffer->write_array([ 1.5, -2.5 ], type => 'f32');
     is $buffer->read(size => 8), pack('f*', 1.5, -2.5), 'same bytes as pack';
 };
 
 subtest 'undef counts as 0, strings are numified' => sub {
-    my $buffer = $ctx->buffer(size => 16);
+    my $buffer = $dev->buffer(size => 16);
     $buffer->write_array([ undef, '2', 3.0, undef ], type => 'i32');
     is $buffer->read_array(type => 'i32', dims => [4]), [ 0, 2, 3, 0 ];
 };
@@ -71,7 +71,7 @@ subtest 'out-of-range floats become infinities, like pack' => sub {
     # pack 'f' turns anything beyond FLT_MAX into infinity, even values a
     # C cast would round down to FLT_MAX.
     my @values = (1e300, -1e300, 3.4028235e38, -3.4028235e38, 3.4028234e38);
-    my $buffer = $ctx->buffer(size => 4 * @values);
+    my $buffer = $dev->buffer(size => 4 * @values);
     $buffer->write_array(\@values, type => 'f32');
     is $buffer->read, pack('f*', @values);
 };
@@ -84,7 +84,7 @@ subtest 'out-of-range floats become infinities, like pack' => sub {
 }
 
 subtest 'tied elements are read once, and may not change the array' => sub {
-    my $buffer = $ctx->buffer(size => 12);
+    my $buffer = $dev->buffer(size => 12);
     my $reads  = 0;
     my @row    = (1, undef, 3);
     tie $row[1], 'Tied::Hook', 2, sub { $reads++ };
@@ -104,7 +104,7 @@ subtest 'tied elements are read once, and may not change the array' => sub {
             'a __WARN__ handler emptying the row';
     }
 
-    my $square = $ctx->buffer(size => 16);
+    my $square = $dev->buffer(size => 16);
     my @rows   = ([ 1, undef ], [ 3, 4 ]);
     tie $rows[0][1], 'Tied::Hook', 2, sub { @rows = () };
     like dies { $square->write_array(\@rows, type => 'i32', rank => 2) }, qr/Row  changed while it was being converted/,
@@ -112,7 +112,7 @@ subtest 'tied elements are read once, and may not change the array' => sub {
 };
 
 subtest 'invalid input' => sub {
-    my $buffer = $ctx->buffer(size => 64);
+    my $buffer = $dev->buffer(size => 64);
 
     like dies { $buffer->write_array([ [ 1, 2 ], [3] ], type => 'f32', rank => 2) },
         qr/Row \[1\] has 1 elements, expected 2/;
@@ -141,14 +141,14 @@ subtest 'invalid input' => sub {
 };
 
 subtest 'empty arrays' => sub {
-    my $buffer = $ctx->buffer(size => 4);
+    my $buffer = $dev->buffer(size => 4);
     is $buffer->write_array([], type => 'f32', rank => 2), [ 0, 0 ];
     is $buffer->read_array(type => 'f32', dims => [ 0, 3 ]), [];
     is $buffer->read_array(type => 'f32', dims => [ 2, 0 ]), [ [], [] ];
 };
 
 subtest 'read_array into an existing array' => sub {
-    my $buffer = $ctx->buffer(size => 4 * 6);
+    my $buffer = $dev->buffer(size => 4 * 6);
     $buffer->write_array([ [ 1, 2, 3 ], [ 4, 5, 6 ] ], type => 'f32', rank => 2);
 
     my $row0   = [ 9, 9, 9, 9 ];
@@ -170,16 +170,16 @@ subtest 'read_array into an existing array' => sub {
 };
 
 subtest 'works with kernels' => sub {
-    my $program = $ctx->compile(<<'CUDA');
+    my $program = $dev->compile(<<'CUDA');
 extern "C" __global__ void twice(float *data, int n)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) data[i] *= 2;
 }
 CUDA
-    my $buffer = $ctx->buffer(size => 4 * 6);
+    my $buffer = $dev->buffer(size => 4 * 6);
     my $dims   = $buffer->write_array([ [ 1, 2, 3 ], [ 4, 5, 6 ] ], type => 'f32', rank => 2);
-    $ctx->run($program, 'twice', [ $buffer, [ i32 => 6 ] ], [ 1, 1, 1, 32 ]);
+    $program->kernel('twice')->launch(grid => 1, block => 32, args => [ $buffer, [ i32 => 6 ] ]);
     is $buffer->read_array(type => 'f32', dims => $dims), [ [ 2, 4, 6 ], [ 8, 10, 12 ] ];
 };
 

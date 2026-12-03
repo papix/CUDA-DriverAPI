@@ -3,10 +3,10 @@ use Test2::V0;
 
 use CUDA::DriverAPI;
 
-skip_all "CUDA device is not available: $@" unless eval { CUDA::DriverAPI->new };
+skip_all "CUDA device is not available: $@" unless eval { CUDA::DriverAPI->device };
 skip_all "PDL is not installed"             unless eval { require PDL::Lite; 1 };
 
-my $ctx = CUDA::DriverAPI->new;
+my $dev = CUDA::DriverAPI->device;
 
 # The same rectangular data as a nested array (outermost dimension first) and
 # as an ndarray (dimension 0 innermost).
@@ -14,8 +14,8 @@ my $nested = [ [ 1, 2, 3 ], [ 4, 5, 6 ] ];
 my $pdl    = PDL->pdl(PDL::float(), $nested);
 
 subtest 'an ndarray and a nested array write the same bytes' => sub {
-    my $from_pdl    = $ctx->buffer(size => 24);
-    my $from_nested = $ctx->buffer(size => 24);
+    my $from_pdl    = $dev->buffer(size => 24);
+    my $from_nested = $dev->buffer(size => 24);
 
     is $from_pdl->write_array($pdl), [ 2, 3 ], 'dims outermost first, type from the ndarray';
     $from_nested->write_array($nested, type => 'f32', rank => 2);
@@ -25,7 +25,7 @@ subtest 'an ndarray and a nested array write the same bytes' => sub {
 };
 
 subtest 'read as a new ndarray' => sub {
-    my $buffer = $ctx->buffer(size => 24);
+    my $buffer = $dev->buffer(size => 24);
     $buffer->write_array($nested, type => 'f32', rank => 2);
 
     my $result = $buffer->read_array(type => 'f32', dims => [ 2, 3 ], as => 'pdl');
@@ -36,7 +36,7 @@ subtest 'read as a new ndarray' => sub {
 };
 
 subtest 'read into an existing ndarray' => sub {
-    my $buffer = $ctx->buffer(size => 24);
+    my $buffer = $dev->buffer(size => 24);
     $buffer->write_array($pdl);
 
     my $target = PDL->zeroes(PDL::float(), 6);
@@ -64,19 +64,19 @@ subtest 'element types' => sub {
         f64 => [  0.1,                     -1e300 ],
     );
     for my $type (sort keys %values) {
-        my $buffer = $ctx->buffer(size => 16);
+        my $buffer = $dev->buffer(size => 16);
         $buffer->write_array($values{$type}, type => $type);
         my $result = $buffer->read_array(type => $type, dims => [2], as => 'pdl');
         is $result->unpdl, $values{$type}, $type;
 
-        my $again = $ctx->buffer(size => 16);
+        my $again = $dev->buffer(size => 16);
         $again->write_array($result);
         is $again->read, $buffer->read, "$type ndarray writes the same bytes";
     }
 };
 
 subtest 'read into a view updates its parent' => sub {
-    my $buffer = $ctx->buffer(size => 8);
+    my $buffer = $dev->buffer(size => 8);
     $buffer->write_array([ 1, 2 ], type => 'f32');
 
     my $parent = PDL->zeroes(PDL::float(), 4);
@@ -85,7 +85,7 @@ subtest 'read into a view updates its parent' => sub {
 };
 
 subtest 'an oversized read leaves into untouched' => sub {
-    my $buffer = $ctx->buffer(size => 8);
+    my $buffer = $dev->buffer(size => 8);
     my $target = PDL->sequence(PDL::float(), 2);
 
     like dies { $buffer->read_array(type => 'f32', dims => [ 1000, 1000 ], into => $target) },
@@ -95,7 +95,7 @@ subtest 'an oversized read leaves into untouched' => sub {
 };
 
 subtest 'type conversion and views' => sub {
-    my $buffer = $ctx->buffer(size => 24);
+    my $buffer = $dev->buffer(size => 24);
 
     is $buffer->write_array(PDL->sequence(PDL::double(), 3, 2), type => 'f32'), [ 2, 3 ], 'converted to f32';
     is $buffer->read_array(type => 'f32', dims => [ 2, 3 ]), [ [ 0, 1, 2 ], [ 3, 4, 5 ] ];
@@ -108,7 +108,7 @@ subtest 'type conversion and views' => sub {
 };
 
 subtest 'invalid input' => sub {
-    my $buffer = $ctx->buffer(size => 8);
+    my $buffer = $dev->buffer(size => 8);
 
     like dies { $buffer->write_array(PDL->zeroes(PDL::float(), 3)) },
         qr/Array of 12 bytes exceeds the buffer of 8 bytes/;
@@ -127,16 +127,16 @@ subtest 'invalid input' => sub {
 };
 
 subtest 'works with kernels' => sub {
-    my $program = $ctx->compile(<<'CUDA');
+    my $program = $dev->compile(<<'CUDA');
 extern "C" __global__ void twice(float *data, int n)
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) data[i] *= 2;
 }
 CUDA
-    my $buffer = $ctx->buffer(size => 24);
+    my $buffer = $dev->buffer(size => 24);
     my $dims   = $buffer->write_array($pdl);
-    $ctx->run($program, 'twice', [ $buffer, [ i32 => 6 ] ], [ 1, 1, 1, 32 ]);
+    $program->kernel('twice')->launch(grid => 1, block => 32, args => [ $buffer, [ i32 => 6 ] ]);
     is $buffer->read_array(type => 'f32', dims => $dims, as => 'pdl')->unpdl, [ [ 2, 4, 6 ], [ 8, 10, 12 ] ];
 };
 

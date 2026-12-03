@@ -34,15 +34,15 @@ extern "C" __global__ void matmul(const float *a, const float *b, float *c, int 
 }
 CUDA
 
-my $ctx = CUDA::DriverAPI->new;
+my $dev = CUDA::DriverAPI->device;
 
 # Key the cache by the source and the compute capability: a cubin only runs
 # on its architecture, and an edited kernel must not reuse the old binary.
 my $cache = File::Spec->catfile($cache_dir,
-    sprintf('matmul-%s-sm_%d%d.cubin', substr(sha256_hex($SOURCE), 0, 16), $ctx->compute_capability));
+    sprintf('matmul-%s-sm_%d%d.cubin', substr(sha256_hex($SOURCE), 0, 16), $dev->compute_capability));
 
 sub compile_and_cache () {
-    my $program = $ctx->compile($SOURCE);
+    my $program = $dev->compile($SOURCE);
 
     # Write to a temporary file and rename it, so that a concurrent run never
     # reads a half-written cubin.
@@ -57,7 +57,7 @@ sub compile_and_cache () {
 
 sub cached_program () {
     open my $fh, '<:raw', $cache or return;
-    return $ctx->load(do { local $/; <$fh> });
+    return $dev->load(do { local $/; <$fh> });
 }
 
 my $lhs = [
@@ -74,29 +74,31 @@ my $rhs = [
 ];
 
 my $start = time;
-my $buf_a = $ctx->buffer(size => 4 * $n * $n);
-my $buf_b = $ctx->buffer(size => 4 * $n * $n);
-my $buf_c = $ctx->buffer(size => 4 * $n * $n);
+my $buf_a = $dev->buffer(size => 4 * $n * $n);
+my $buf_b = $dev->buffer(size => 4 * $n * $n);
+my $buf_c = $dev->buffer(size => 4 * $n * $n);
 $buf_a->write_array($lhs, type => 'f32', rank => 2);
 $buf_b->write_array($rhs, type => 'f32', rank => 2);
 
-my @args   = ($buf_a, $buf_b, $buf_c, [ i32 => $n ]);
-my @config = (int(($n + 15) / 16), int(($n + 15) / 16), 1, 16, 16, 1);
+my %config = (grid => [ int(($n + 15) / 16), int(($n + 15) / 16) ], block => [ 16, 16 ]);
+my @args   = ($buf_a, $buf_b, $buf_c, $n);
+my @types  = qw(ptr ptr ptr i32);
 
 # A broken cache may fail when it is loaded or, because the driver loads code
-# lazily, only when the kernel is first used; recompile in either case.
+# lazily, only when the kernel is first looked up; recompile in either case.
 my $from = -e $cache ? 'cache' : 'NVRTC';
-my $program;
+my $matmul;
 try {
-    $program = $from eq 'cache' ? cached_program() : compile_and_cache();
-    $ctx->run($program, 'matmul', \@args, \@config);
+    my $program = $from eq 'cache' ? cached_program() : compile_and_cache();
+    $matmul = $program->kernel('matmul', signature => \@types)->configure(%config);
 }
 catch ($e) {
     die $e if $from eq 'NVRTC';
     warn "Discarding the cached kernel: $e";
-    ($program, $from) = (compile_and_cache(), 'NVRTC');
-    $ctx->run($program, 'matmul', \@args, \@config);
+    $matmul = compile_and_cache()->kernel('matmul', signature => \@types)->configure(%config);
+    $from   = 'NVRTC';
 }
+$matmul->(@args);
 
 my $c = $buf_c->read_array(type => 'f32', dims => [ $n, $n ]);
 printf "%dx%d matmul (kernel from %s): %.1f ms\n", $n, $n, $from, 1000 * (time - $start);

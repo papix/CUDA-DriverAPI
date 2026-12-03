@@ -12,10 +12,10 @@ use Test2::V0;
 
 use CUDA::DriverAPI;
 
-skip_all "CUDA device is not available: $@" unless eval { CUDA::DriverAPI->new };
+skip_all "CUDA device is not available: $@" unless eval { CUDA::DriverAPI->device };
 
-my $ctx    = CUDA::DriverAPI->new;
-my $buffer = $ctx->buffer(size => 24);
+my $dev    = CUDA::DriverAPI->device;
+my $buffer = $dev->buffer(size => 24);
 
 ok !grep({ m{\APDL} } keys %INC), 'loading CUDA::DriverAPI does not load PDL';
 
