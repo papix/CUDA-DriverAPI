@@ -58,6 +58,7 @@ surrounding style and `.editorconfig`.
 | `lib/CUDA/DriverAPI/Stream.pm`, `Event.pm` | Streams (and `with_stream` in `Device.pm`), events |
 | `lib/CUDA/DriverAPI/Program.pm`, `Kernel.pm` | Loaded code, kernel launches and argument packing |
 | `lib/CUDA/DriverAPI/Error.pm` | Exception objects for driver and NVRTC errors |
+| `lib/CUDA/DriverAPI/Constants.pm` | Attribute and limit names, generated from `cuda.h` by `author/gen-constants.pl` |
 | `builder/MyBuilder.pm` | Finds the CUDA Toolkit and links `libnvrtc` (`libcuda` is loaded at run time) |
 | `t/` | Tests; `t/ptx/*.ptx` are built from the `.cu` next to them |
 | `xt/` | Author tests (Perl::Critic, examples) |
@@ -70,6 +71,8 @@ Do not edit these by hand:
 - `Build.PL`, `META.json` and `README.md` come from Minilla. Change `cpanfile`,
   `minil.toml` or the POD in `lib/CUDA/DriverAPI.pm`, then run `minil build`.
 - `lib/CUDA/ppport.h` comes from `Devel::PPPort`.
+- `lib/CUDA/DriverAPI/Constants.pm`: regenerate with `perl author/gen-constants.pl`
+  when a new toolkit adds attributes.
 - `t/ptx/*.ptx`: regenerate with
   `nvcc -ptx -arch=compute_75 t/ptx/NAME.cu -o t/ptx/NAME.ptx`.
 

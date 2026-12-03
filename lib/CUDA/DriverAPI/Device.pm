@@ -41,6 +41,28 @@ sub memory_info ($self) {
     return CUDA::DriverAPI::_memory_info($self->_context);
 }
 
+sub attribute ($self, $name) {
+    return CUDA::DriverAPI::_device_attribute($self->_context, $self->{ordinal},
+        _constant(\%CUDA::DriverAPI::Constants::DEVICE_ATTRIBUTE, 'device attribute', $name));
+}
+
+sub uuid ($self) {
+    my $hex = unpack 'H*', CUDA::DriverAPI::_device_uuid($self->_context, $self->{ordinal});
+    return join '-', unpack 'A8 A4 A4 A4 A12', $hex;
+}
+
+sub pci_bus_id ($self) {
+    return CUDA::DriverAPI::_device_pci_bus_id($self->_context, $self->{ordinal});
+}
+
+sub limit ($self, $name, $value = undef) {
+    my $limit = _constant(\%CUDA::DriverAPI::Constants::LIMIT, 'limit', $name);
+    if (defined $value) {
+        CUDA::DriverAPI::_set_limit($self->_context, $limit, _size($value, 'limit value'));
+    }
+    return CUDA::DriverAPI::_get_limit($self->_context, $limit);
+}
+
 sub synchronize ($self) {
     CUDA::DriverAPI::_synchronize($self->_context);
     return;
@@ -142,9 +164,15 @@ sub current_stream ($self) {
 }
 
 sub compile ($self, $source, %args) {
-    _check_keys(\%args, qw(name options));
+    _check_keys(\%args, qw(name options name_expressions));
     my $options = $args{options} // [];
     Carp::croak("options must be an array reference") unless ref $options eq 'ARRAY';
+    my $expressions = $args{name_expressions} // [];
+    Carp::croak("name_expressions must be an array reference") unless ref $expressions eq 'ARRAY';
+    for my $expression (@$expressions) {
+        Carp::croak("Invalid name expression: " . ($expression // 'undef'))
+            unless defined $expression && !ref $expression && length $expression;
+    }
 
     my @options = @$options;
     push @options, $self->_default_arch
@@ -153,18 +181,30 @@ sub compile ($self, $source, %args) {
     # After the caller's options, so that their -I directories come first.
     push @options, map { "--include-path=$_" } _toolkit_include_dirs();
 
-    my ($image, $log) = CUDA::DriverAPI::_compile($source, $args{name} // 'kernel.cu', \@options);
-    return $self->_program(CUDA::DriverAPI::_load_library_data($self->_context, $image), $image, $log);
+    my ($image, $log, $lowered) =
+        CUDA::DriverAPI::_compile($source, $args{name} // 'kernel.cu', \@options, $expressions);
+    my %lowered = map { $expressions->[$_] => $lowered->[$_] } 0 .. $#$expressions;
+    return $self->_program(CUDA::DriverAPI::_load_library_data($self->_context, $image), $image, $log, \%lowered);
 }
 
-sub load ($self, $image) {
+sub load ($self, $image, %args) {
+    _check_keys(\%args, qw(lowered_names));
     Carp::croak("The image is empty") unless defined $image && length $image;
-    return $self->_program(CUDA::DriverAPI::_load_library_data($self->_context, $image), $image, '');
+    my $lowered = _lowered_names($args{lowered_names});
+    return $self->_program(CUDA::DriverAPI::_load_library_data($self->_context, $image), $image, '', $lowered);
 }
 
-sub load_file ($self, $path) {
+sub load_file ($self, $path, %args) {
+    _check_keys(\%args, qw(lowered_names));
     Carp::croak("No such file: $path") unless defined $path && -f $path;
-    return $self->_program(CUDA::DriverAPI::_load_library($self->_context, $path), undef, '');
+    my $lowered = _lowered_names($args{lowered_names});
+    return $self->_program(CUDA::DriverAPI::_load_library($self->_context, $path), undef, '', $lowered);
+}
+
+sub _lowered_names ($names) {
+    $names //= {};
+    Carp::croak("lowered_names must be a hash reference") unless ref $names eq 'HASH';
+    return {%$names};
 }
 
 sub destroy ($self) {
@@ -218,6 +258,14 @@ sub _context ($self) {
 
 sub _in_owner_process ($self) {
     return defined $self->{pid} && $self->{pid} == $$;
+}
+
+# The value of a named constant (see CUDA::DriverAPI::Constants), or a
+# number given directly for a name newer than the module.
+sub _constant ($table, $what, $name) {
+    Carp::croak("A $what name is required") unless defined $name;
+    return 0 + $name if $name =~ /\A[0-9]+\z/;
+    return $table->{$name} // Carp::croak("Unknown $what: $name");
 }
 
 sub _check_keys ($args, @known) {
@@ -287,10 +335,10 @@ sub _stream_handle ($self, $stream) {
     return $stream->_handle_for($self);
 }
 
-sub _program ($self, $library, $image, $log) {
+sub _program ($self, $library, $image, $log, $lowered) {
     my $key = "library:$library";
     $self->{libraries}{$key} = $library;
-    return CUDA::DriverAPI::Program->_new($self, $library, $key, $self->_own($key), $image, $log);
+    return CUDA::DriverAPI::Program->_new($self, $library, $key, $self->_own($key), $image, $log, $lowered);
 }
 
 # The toolkit's header directories, found when the module was built and saved
@@ -378,6 +426,31 @@ The device memory in bytes.
 
 C<($free, $total)> device memory in bytes, as the driver sees it now.
 
+=item C<< $dev->attribute($name) >>
+
+A device attribute: the name of a C<CU_DEVICE_ATTRIBUTE_*> constant in lower
+case without the prefix, e.g. C<multiprocessor_count>, C<warp_size> or
+C<max_shared_memory_per_block_optin> (see L<CUDA::DriverAPI::Constants>), or
+its number.
+
+=item C<< $dev->uuid >>
+
+The device UUID, e.g. C<3aef0c75-9640-6e46-2f81-1f6f759f7325> (as
+C<nvidia-smi -L> shows it after C<GPU->).
+
+=item C<< $dev->pci_bus_id >>
+
+The PCI bus id, e.g. C<0000:01:00.0>.
+
+=item C<< $dev->limit($name) >>
+
+=item C<< $dev->limit($name => $value) >>
+
+Returns, or sets and returns, a limit of the primary context, such as
+C<stack_size>, C<printf_fifo_size> or C<malloc_heap_size> (the
+C<CU_LIMIT_*> names in lower case). The limits are shared by every user of the
+primary context.
+
 =back
 
 =head2 Memory
@@ -434,7 +507,9 @@ Calls the code with C<$stream> as the current stream of this device (every
 device object for the same ordinal), and returns what the code returns. Kernel
 launches, C<fill>, copies, reads, writes and event records that are not given
 a C<stream> use the current stream. It is restored when the code returns or
-dies, and calls can nest.
+dies, and calls can nest. Work on a non-blocking stream is not ordered with
+the legacy default stream, so after a C<with_stream> block on one, read the
+results on that stream or synchronize it first.
 
 =item C<< $dev->current_stream >>
 
@@ -464,18 +539,24 @@ packages only F</usr/include/cccl> is added, since F</usr/include> also holds
 host headers; pass C<-I/usr/include> yourself if a kernel needs headers from
 there.)
 
+C<name_expressions> is an array reference of C++ names to make available
+under their source spelling, e.g. C<< 'scale<float>' >> for a template
+kernel instance or C<'&table'> for a variable in a namespace. Kernels and
+variables declared C<extern "C"> need none.
+
 A compile error dies with a L<CUDA::DriverAPI::Error> whose C<log> holds the
 compiler output.
 
-=item C<< $dev->load($image) >>
+=item C<< $dev->load($image, lowered_names => \%names) >>
 
 Loads a compiled image (cubin, fatbin or PTX, e.g. a saved
 C<< $program->image >>) and returns a L<CUDA::DriverAPI::Program>. Use it to
-cache compiled code across processes, keyed by C<compute_capability>. The
-driver loads code lazily, so an invalid image is reported when a kernel is
-first looked up in it.
+cache compiled code across processes, keyed by C<compute_capability>; save
+C<< $program->lowered_names >> with it and pass them back as C<lowered_names>
+if it was compiled with C<name_expressions>. The driver loads code lazily, so
+an invalid image is reported when a kernel is first looked up in it.
 
-=item C<< $dev->load_file($path) >>
+=item C<< $dev->load_file($path, lowered_names => \%names) >>
 
 The same for a cubin, fatbin or PTX file.
 

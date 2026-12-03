@@ -47,7 +47,8 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   methods croak and releasing calls no driver function.
 - The driver loads code lazily: `load` of a broken image succeeds and fails at
   the first `kernel` lookup (`LibraryGetKernel: CUDA_ERROR_INVALID_IMAGE`).
-- perltidy skips the generated `Build.PL`; never reformat it.
+- perltidy skips the generated `Build.PL` and `lib/CUDA/DriverAPI/Constants.pm`
+  (from `author/gen-constants.pl`); never reformat them.
 - PDL is optional (the maintainer's decision): the same `write_array`/`read_array`
   calls take nested arrays or ndarrays, nothing loads PDL unless an ndarray or
   `as => 'pdl'` is involved (`t/10_without_pdl.t`), and only PDL's Perl API

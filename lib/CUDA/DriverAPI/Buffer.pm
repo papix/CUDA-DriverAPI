@@ -26,13 +26,41 @@ sub slice ($self, $offset, $size = undef) {
     return __PACKAGE__->_new($self->{device}, $self->{ptr} + $offset, $size, parent => $self);
 }
 
-sub fill ($self, $byte = 0, %args) {
-    CUDA::DriverAPI::Memory::_check_keys(\%args, qw(stream));
-    Carp::croak("Invalid byte: $byte") unless $byte =~ /\A[0-9]+\z/ && $byte <= 255;
+sub fill ($self, $value = 0, %args) {
+    CUDA::DriverAPI::Memory::_check_keys(\%args, qw(type stream));
+
+    unless (exists $args{type}) {
+        Carp::croak("Invalid byte: " . ($value // 'undef'))
+            unless defined $value && $value =~ /\A[0-9]+\z/ && $value <= 255;
+        my $device = $self->_device;
+        CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, $value, $self->{size},
+            $device->_stream_handle($args{stream}))
+            if $self->{size};
+        return $self;
+    }
+
+    # The driver sets 1, 2 or 4 bytes at a time; an 8-byte value works when
+    # its two halves are equal (e.g. 0).
+    my $type  = $args{type} // Carp::croak("type must be an element type, not undef");
+    my $bytes = CUDA::DriverAPI::Kernel::_pack_element($type, $value);
+    my $size  = length $bytes;
+    $bytes = substr $bytes, 0, 4 if $size == 8 && substr($bytes, 0, 4) eq substr($bytes, 4);
+    my $width = length $bytes;
+    Carp::croak("fill cannot repeat the 8-byte $type value $value")                          if $width == 8;
+    Carp::croak("The buffer of $self->{size} bytes is not a whole number of $type elements") if $self->{size} % $size;
+    Carp::croak("The buffer at $self->{ptr} is not aligned to $width bytes for $type")       if $self->{ptr} % $width;
     my $device = $self->_device;
-    CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, $byte, $self->{size},
-        $device->_stream_handle($args{stream}))
-        if $self->{size};
+    my $stream = $device->_stream_handle($args{stream});
+    return $self unless $self->{size};
+
+    if ($width == 1) {
+        CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, ord $bytes, $self->{size}, $stream);
+    }
+    else {
+        my $pattern = unpack $width == 2 ? 'S' : 'L', $bytes;
+        CUDA::DriverAPI::_memset_wide($device->_context, $self->{ptr}, $pattern, $width, $self->{size} / $width,
+            $stream);
+    }
     return $self;
 }
 
@@ -48,7 +76,13 @@ sub copy_from ($self, $src, %args) {
 
     my $stream = $device->_stream_handle($args{stream});
     if (blessed $src && $src->isa(__PACKAGE__)) {
-        CUDA::DriverAPI::_copy_d2d($device->_context, $self->{ptr}, $src->_kernel_ptr($device), $size, $stream);
+        my $from = $src->_kernel_ptr($device);
+
+        # The driver does not define copies between overlapping ranges
+        # (easy to ask for with slices of one buffer).
+        Carp::croak("The source and target of the copy overlap")
+            if $from < $self->{ptr} + $size && $self->{ptr} < $from + $size;
+        CUDA::DriverAPI::_copy_d2d($device->_context, $self->{ptr}, $from, $size, $stream);
     }
     else {
         CUDA::DriverAPI::_copy_h2d_async($device->_context, $self->{ptr}, $src->_host_ptr($device), $size, $stream);
@@ -78,7 +112,7 @@ sub copy_to ($self, $dst, %args) {
 sub free ($self) {
     my $device = delete $self->{device} or return false;
     $device->_release_allocation($self->{ptr}, $self->{token}) if defined $self->{token};
-    delete $self->{parent};
+    delete @$self{qw(parent program)};
     return true;
 }
 
@@ -99,6 +133,9 @@ sub _device ($self) {
     }
     elsif ($self->{parent}) {
         $self->{parent}->_device;
+    }
+    elsif ($self->{program}) {
+        $self->{program}->_device;    # a global variable lives as long as its code
     }
     $device->_context;    # croaks after destroy and in a forked child
     return $device;
@@ -254,6 +291,13 @@ are the reverse of C<@dims>.
 Sets every byte of the buffer to C<$byte> (0 to 255, default 0) and returns
 the buffer. Like a kernel launch, it is asynchronous and ordered before later
 kernels and reads.
+
+=item C<< $buffer->fill($value, type => $type, stream => $stream) >>
+
+Sets every element of C<$type> (C<i8> to C<f64>, as for C<write_array>) to
+C<$value>, e.g. C<< $buffer->fill(1.0, type => 'f32') >>. The buffer size must
+be a whole number of elements. An 8-byte value works only if its two halves
+are equal, such as 0.
 
 =item C<< $buffer->copy_from($source, size => $bytes, stream => $stream) >>
 

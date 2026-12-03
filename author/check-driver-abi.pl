@@ -9,7 +9,10 @@
 use v5.40;
 use File::Temp ();
 
+# Without a toolkit (e.g. the lint job) there is nothing to check; CI runs it
+# again in the test jobs, which have one and set CI.
 my $include = shift // find_include() // do {
+    die "no CUDA Toolkit with cudaTypedefs.h found\n" if $ENV{CI} && $ENV{CUDA_HOME};
     say 'no CUDA Toolkit found; skipped';
     exit 0;
 };
@@ -55,9 +58,27 @@ say for @errors;
 say scalar(@names) . ' driver functions checked' unless @errors;
 exit(@errors ? 1 : 0);
 
+# Like builder/MyBuilder.pm: CUDA_HOME or CUDA_PATH, if set, is the only place
+# looked at.
 sub find_include () {
-    for my $home (grep { defined } $ENV{CUDA_HOME}, $ENV{CUDA_PATH}, '/usr/local/cuda', '/opt/cuda', '/usr') {
+    my $explicit = $ENV{CUDA_HOME} // $ENV{CUDA_PATH};
+    my @homes    = ($explicit);
+    unless (defined $explicit) {
+        my @nvcc = grep { -x "$_/nvcc" } split /:/, $ENV{PATH} // '';
+        @homes = (map { s{/bin\z}{}r } @nvcc);
+        push @homes, '/usr/local/cuda', reverse(sort { _version($a) <=> _version($b) } glob '/usr/local/cuda-*'),
+            '/opt/cuda';
+        push @homes, $ENV{CONDA_PREFIX} if defined $ENV{CONDA_PREFIX};
+        push @homes, '/usr';
+    }
+    for my $home (@homes) {
         return "$home/include" if -f "$home/include/cudaTypedefs.h";
     }
     return undef;
+}
+
+# cuda-12.10 sorts after cuda-12.9 and cuda-9.2.
+sub _version ($dir) {
+    my ($major, $minor) = $dir =~ /-(\d+)\.(\d+)\z/ or return 0;
+    return $major * 1000 + $minor;
 }

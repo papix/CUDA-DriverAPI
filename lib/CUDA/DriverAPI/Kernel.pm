@@ -21,6 +21,7 @@ my %SIZE  = map { $_ => length pack $FORMAT{$_}, 0 } keys %FORMAT;
 my @TYPES = (sort(keys %FORMAT), 'bytes');
 
 my $MAX_DIM = 4294967295;
+my $INT_MAX = 2147483647;    # the C int parameters of the occupancy and attribute calls
 
 # Created by CUDA::DriverAPI::Program->kernel. Keeps its program alive.
 sub _new ($class, $program, $name, $function, $sizes, $signature) {
@@ -34,20 +35,82 @@ sub program   ($self) { return $self->{program} }
 sub signature ($self) { return $self->{signature} ? [ @{ $self->{signature} } ] : undef }
 
 sub launch ($self, %args) {
-    my $config = _config(\%args, qw(args stream));
+    my $config = _config(\%args, qw(args stream cooperative));
     my $values = $args{args} // [];
     Carp::croak("args must be an array reference") unless ref $values eq 'ARRAY';
-    $self->_launch($config, $values, $args{stream});
+    $self->_launch($config, $values, $args{stream}, $args{cooperative});
     return;
 }
 
 sub configure ($self, %args) {
-    my $config = _config(\%args, qw(stream));
-    my $stream = $args{stream};
+    my $config = _config(\%args, qw(stream cooperative));
+    my ($stream, $cooperative) = @args{qw(stream cooperative)};
     return sub (@values) {
-        $self->_launch($config, \@values, $stream);
+        $self->_launch($config, \@values, $stream, $cooperative);
         return;
     };
+}
+
+sub attribute ($self, $name) {
+    my $device = $self->{program}->_device;
+    return CUDA::DriverAPI::_function_attribute($device->_context, $self->{function},
+        CUDA::DriverAPI::Device::_constant(\%CUDA::DriverAPI::Constants::FUNCTION_ATTRIBUTE, 'kernel attribute', $name)
+    );
+}
+
+sub set_attribute ($self, $name, $value) {
+    my $device = $self->{program}->_device;
+    my $attribute =
+        CUDA::DriverAPI::Device::_constant(\%CUDA::DriverAPI::Constants::FUNCTION_ATTRIBUTE, 'kernel attribute', $name);
+    Carp::croak("Invalid attribute value: " . ($value // 'undef'))
+        unless defined $value && $value =~ /\A-?[0-9]+\z/ && $value >= -$INT_MAX - 1 && $value <= $INT_MAX;
+    CUDA::DriverAPI::_set_function_attribute($device->_context, $self->{function}, $attribute, $value);
+    return $self;
+}
+
+sub max_dynamic_shared ($self, $bytes) {
+    return $self->set_attribute(max_dynamic_shared_size_bytes => CUDA::DriverAPI::Device::_size($bytes, 'size'));
+}
+
+sub max_active_blocks ($self, %args) {
+    CUDA::DriverAPI::Device::_check_keys(\%args, qw(block shared));
+    my $block  = _block_threads($args{block}                  // Carp::croak("block is required"));
+    my $shared = CUDA::DriverAPI::Device::_size($args{shared} // 0, 'shared memory size');
+    my $device = $self->{program}->_device;
+    return CUDA::DriverAPI::_occupancy_max_blocks($device->_context, $self->{function}, $block, $shared);
+}
+
+sub suggested_block_size ($self, %args) {
+    CUDA::DriverAPI::Device::_check_keys(\%args, qw(shared max_block));
+    my $shared = CUDA::DriverAPI::Device::_size($args{shared}    // 0, 'shared memory size');
+    my $limit  = CUDA::DriverAPI::Device::_size($args{max_block} // 0, 'block size limit');
+    Carp::croak("Invalid block size limit: $limit") if $limit > $INT_MAX;
+    my $device = $self->{program}->_device;
+    my ($min_grid, $block) =
+        CUDA::DriverAPI::_occupancy_block_size($device->_context, $self->{function}, $shared, $limit);
+    return wantarray ? ($block, $min_grid) : $block;
+}
+
+# The number of threads in a block given as a number or 1 to 3 sizes.
+sub _block_threads ($block) {
+    my @dims    = ref $block eq 'ARRAY' ? @$block : ($block);
+    my $threads = 1;
+    for my $dim (@dims) {
+        Carp::croak("Invalid block size: " . ($dim // 'undef')) unless defined $dim && $dim =~ /\A[1-9][0-9]*\z/;
+        $threads *= $dim;
+    }
+    Carp::croak("block must have 1 to 3 sizes") unless @dims >= 1 && @dims <= 3;
+    Carp::croak("A block of $threads threads is too large") if $threads > $INT_MAX;
+    return $threads;
+}
+
+# One element of a numeric type, packed as a kernel argument would be.
+sub _pack_element ($type, $value) {
+    my $format = $FORMAT{$type};
+    Carp::croak("Unknown element type: " . ($type // 'undef')) unless $format && $type ne 'ptr';
+    Carp::croak("Invalid $type value: " . ($value // 'undef'))
+        unless defined $value && !ref $value && looks_like_number($value);
+    return pack $format, $value;
 }
 
 sub _set_signature ($self, $signature) {
@@ -99,7 +162,7 @@ sub _config ($args, @other) {
     return \@config;
 }
 
-sub _launch ($self, $config, $values, $stream) {
+sub _launch ($self, $config, $values, $stream, $cooperative = false) {
     my $device = $self->{program}->_device;
     my $name   = $self->{name};
     my @packed;
@@ -124,7 +187,11 @@ sub _launch ($self, $config, $values, $stream) {
         }
     }
 
-    CUDA::DriverAPI::_launch($device->_context, $self->{function}, \@packed, $config, $device->_stream_handle($stream));
+    CUDA::DriverAPI::_launch(
+        $device->_context, $self->{function}, \@packed, $config,
+        $device->_stream_handle($stream),
+        $cooperative ? 1 : 0
+    );
     return;
 }
 
@@ -220,7 +287,13 @@ block size in threads, each a number or an array reference of 1 to 3 sizes
 stream, see L<CUDA::DriverAPI::Device/with_stream>, or the legacy default
 stream). C<args> are the kernel arguments (default: none).
 
-=item C<< $kernel->configure(grid => \@grid, block => \@block, shared => $bytes, stream => $stream) >>
+With C<< cooperative => 1 >>, the kernel is launched cooperatively, so that
+it may synchronize the whole grid (C<cooperative_groups::this_grid().sync()>).
+The grid must then fit on the device at once: see C<max_active_blocks>.
+
+More than 48 KB of C<shared> memory needs C<max_dynamic_shared> first.
+
+=item C<< $kernel->configure(grid => \@grid, block => \@block, shared => $bytes, stream => $stream, cooperative => $bool) >>
 
 Returns a code reference that launches the kernel with this configuration
 and the arguments it is called with. Without C<stream>, each call uses the
@@ -228,6 +301,34 @@ stream current at that time.
 
     my $step = $kernel->configure(grid => [ 64, 64 ], block => [ 16, 16 ]);
     $step->($a, $b) for 1 .. 100;
+
+=item C<< $kernel->attribute($name) >>
+
+A kernel attribute: the name of a C<CU_FUNC_ATTRIBUTE_*> constant in lower
+case without the prefix, e.g. C<num_regs>, C<max_threads_per_block> or
+C<shared_size_bytes> (see L<CUDA::DriverAPI::Constants>), or its number.
+
+=item C<< $kernel->set_attribute($name, $value) >>
+
+Sets a kernel attribute and returns the kernel. Attributes belong to the
+function in its program, so they apply to every kernel object looked up under
+the same name in that program.
+
+=item C<< $kernel->max_dynamic_shared($bytes) >>
+
+Allows launches with up to C<$bytes> of dynamic shared memory, which above
+48 KB the driver requires (up to the device's
+C<max_shared_memory_per_block_optin>). Returns the kernel.
+
+=item C<< $kernel->max_active_blocks(block => \@block, shared => $bytes) >>
+
+How many blocks of this size can be resident on one multiprocessor at once.
+
+=item C<< $kernel->suggested_block_size(shared => $bytes, max_block => $threads) >>
+
+The block size that maximizes occupancy, and in list context also the minimum
+grid size that fills the device: C<($block, $min_grid)>. C<max_block> caps
+the block size (default: no cap).
 
 =item C<< $kernel->name >>
 

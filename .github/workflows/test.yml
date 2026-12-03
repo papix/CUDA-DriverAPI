@@ -89,6 +89,8 @@ jobs:
 
       - run: perl Build.PL
       - run: ./Build
+      # The lint job has no toolkit; check the driver function types here.
+      - run: perl author/check-driver-abi.pl
       # NVRTC finds libnvrtc-builtins only through a DT_RPATH (see
       # builder/MyBuilder.pm); no test can check it without a GPU.
       - name: Check the run path type
