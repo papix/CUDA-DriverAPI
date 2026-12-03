@@ -51,7 +51,11 @@ extern "C" {
     X(cuOccupancyMaxActiveBlocksPerMultiprocessor)                              \
     X(cuOccupancyMaxPotentialBlockSize) X(cuLaunchCooperativeKernel)            \
     X(cuMemsetD16Async) X(cuMemsetD32Async) X(cuDeviceGetUuid)                  \
-    X(cuDeviceGetPCIBusId) X(cuCtxGetLimit) X(cuCtxSetLimit)
+    X(cuDeviceGetPCIBusId) X(cuCtxGetLimit) X(cuCtxSetLimit)                    \
+    X(cuStreamBeginCapture) X(cuStreamEndCapture) X(cuGraphInstantiateWithFlags) \
+    X(cuGraphLaunch) X(cuGraphExecDestroy) X(cuGraphDestroy)                    \
+    X(cuLinkCreate) X(cuLinkAddData) X(cuLinkAddFile) X(cuLinkComplete)         \
+    X(cuLinkDestroy) X(cuMemAllocManaged)
 
 #define CU_DECLARE(name) static __typeof__(&name) p_##name;
 CU_FUNCTIONS(CU_DECLARE)
@@ -930,6 +934,170 @@ PPCODE:
     EXTEND(SP, 2);
     mPUSHi(min_grid);
     mPUSHi(block);
+}
+
+SV *
+_managed_alloc(SV *ctx, UV size)
+CODE:
+{
+    CUdeviceptr ptr;
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuMemAllocManaged)(&ptr, (size_t)size, CU_MEM_ATTACH_GLOBAL), "MemAllocManaged");
+    RETVAL = newSVuv((UV)ptr);
+}
+OUTPUT:
+    RETVAL
+
+void
+_stream_begin_capture(SV *ctx, UV stream)
+CODE:
+{
+    /* Thread-local mode: only this thread's unsafe calls (synchronous
+     * copies, legacy-stream work) invalidate the capture. */
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuStreamBeginCapture)(STREAM(stream), CU_STREAM_CAPTURE_MODE_THREAD_LOCAL), "StreamBeginCapture");
+}
+
+UV
+_stream_end_capture(SV *ctx, UV stream)
+CODE:
+{
+    CUgraph graph = NULL;
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuStreamEndCapture)(STREAM(stream), &graph), "StreamEndCapture");
+    RETVAL = PTR2UV(graph);
+}
+OUTPUT:
+    RETVAL
+
+UV
+_graph_instantiate(SV *ctx, UV graph)
+CODE:
+{
+    CUgraphExec exec;
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuGraphInstantiateWithFlags)(&exec, INT2PTR(CUgraph, graph), 0), "GraphInstantiateWithFlags");
+    RETVAL = PTR2UV(exec);
+}
+OUTPUT:
+    RETVAL
+
+void
+_graph_launch(SV *ctx, UV exec, UV stream)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuGraphLaunch)(INT2PTR(CUgraphExec, exec), STREAM(stream)), "GraphLaunch");
+}
+
+void
+_graph_destroy(SV *ctx, UV graph)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuGraphDestroy)(INT2PTR(CUgraph, graph)), "GraphDestroy");
+}
+
+void
+_graph_exec_destroy(SV *ctx, UV exec)
+CODE:
+{
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuGraphExecDestroy)(INT2PTR(CUgraphExec, exec)), "GraphExecDestroy");
+}
+
+void
+_link(SV *ctx, AV *inputs)
+PPCODE:
+{
+    /* inputs: [ CUjitInputType, data or path, name, is_file ] each.
+     * Returns the linked cubin and the linker's info log. */
+    enum { LOG_SIZE = 65536 };
+    CUlinkState state;
+    CUjit_option options[5];
+    void *values[5];
+    char *info_log;
+    char *error_log;
+    CUresult err = CUDA_SUCCESS;
+    const char *stage = "LinkCreate";
+    void *cubin = NULL;
+    size_t cubin_size = 0;
+    SV *image = NULL;
+    SV *info;
+    SSize_t n = av_count(inputs);
+    SSize_t i;
+
+    Newxz(info_log, LOG_SIZE, char);
+    SAVEFREEPV(info_log);
+    Newxz(error_log, LOG_SIZE, char);
+    SAVEFREEPV(error_log);
+    options[0] = CU_JIT_INFO_LOG_BUFFER;
+    values[0] = info_log;
+    options[1] = CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES;
+    values[1] = (void *)(uintptr_t)LOG_SIZE;
+    options[2] = CU_JIT_ERROR_LOG_BUFFER;
+    values[2] = error_log;
+    options[3] = CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES;
+    values[3] = (void *)(uintptr_t)LOG_SIZE;
+    options[4] = CU_JIT_LOG_VERBOSE;
+    values[4] = (void *)(uintptr_t)0;
+
+    /* Read every input first: nothing may croak while the link state lives. */
+    for (i = 0; i < n; i++) {
+        SV **entry = av_fetch(inputs, i, FALSE);
+        if (!entry || !SvROK(*entry) || SvTYPE(SvRV(*entry)) != SVt_PVAV || av_count((AV *)SvRV(*entry)) != 4) {
+            croak("Invalid link input %d", (int)i);
+        }
+    }
+
+    SET_CONTEXT(ctx);
+    CHECK_CU(CU(cuLinkCreate)(5, options, values, &state), "LinkCreate");
+    for (i = 0; i < n && err == CUDA_SUCCESS; i++) {
+        AV *entry = (AV *)SvRV(*av_fetch(inputs, i, FALSE));
+        CUjitInputType type = (CUjitInputType)SvIV(*av_fetch(entry, 0, FALSE));
+        STRLEN len;
+        const char *data = SvPVbyte(*av_fetch(entry, 1, FALSE), len);
+        const char *name = SvPV_nolen(*av_fetch(entry, 2, FALSE));
+
+        if (SvTRUE(*av_fetch(entry, 3, FALSE))) {
+            stage = "LinkAddFile";
+            err = CU(cuLinkAddFile)(state, type, data, 0, NULL, NULL);
+        }
+        else {
+            /* PTX must be NUL-terminated; byte strings are, and the size
+             * includes the terminator. */
+            stage = "LinkAddData";
+            err = CU(cuLinkAddData)(state, type, (void *)data, type == CU_JIT_INPUT_PTX ? len + 1 : len, name, 0, NULL,
+                                    NULL);
+        }
+    }
+    if (err == CUDA_SUCCESS) {
+        stage = "LinkComplete";
+        err = CU(cuLinkComplete)(state, &cubin, &cubin_size);
+    }
+    if (err == CUDA_SUCCESS) {
+        image = sv_2mortal(newSVpvn((const char *)cubin, cubin_size));
+    }
+    CU(cuLinkDestroy)(state);
+
+    if (err != CUDA_SUCCESS) {
+        const char *name = NULL;
+        const char *desc = NULL;
+        SV *log = sv_2mortal(newSVpv(error_log, 0));
+
+        if (CU(cuGetErrorName)(err, &name) != CUDA_SUCCESS || CU(cuGetErrorString)(err, &desc) != CUDA_SUCCESS) {
+            name = "CUresult";
+            desc = NULL;
+        }
+        throw_error(aTHX_ "CUDA", stage, (int)err, name, desc, log);
+    }
+    info = sv_2mortal(newSVpv(info_log, 0));
+    EXTEND(SP, 2);
+    PUSHs(image);
+    PUSHs(info);
 }
 
 void

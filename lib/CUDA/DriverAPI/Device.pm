@@ -94,6 +94,79 @@ sub wrap_buffer ($self, %args) {
     return CUDA::DriverAPI::Buffer->_new($self, $ptr, $size, external => true);
 }
 
+sub managed_buffer ($self, %args) {
+    my ($data, $size) = @args{qw(data size)};
+    Carp::croak("Specify exactly one of data or size") unless defined($data) xor defined($size);
+    _check_keys(\%args, qw(data size));
+    Carp::croak("The device does not support managed memory") unless $self->attribute('managed_memory');
+
+    $size = _size($size // CUDA::DriverAPI::_byte_length($data), 'buffer size');
+    my $ptr = CUDA::DriverAPI::_managed_alloc($self->_context, $size == 0 ? 1 : $size);
+    $self->{allocations}{$ptr} = $size;    # freed with cuMemFree like other buffers
+    my $buffer = CUDA::DriverAPI::Buffer->_new($self, $ptr, $size, token => $self->_own($ptr), managed => true);
+    $buffer->write($data) if defined $data;
+    return $buffer;
+}
+
+# cuLink input types (CUjitInputType) and the file extensions that select them.
+my %LINK_INPUT     = (cubin => 0,       ptx => 1,     fatbin => 2,        object => 3,        library => 4);
+my %LINK_EXTENSION = (cubin => 'cubin', ptx => 'ptx', fatbin => 'fatbin', o      => 'object', a       => 'library');
+
+sub link_code ($self, $inputs, %args) {
+    _check_keys(\%args);
+    Carp::croak("link_code takes an array reference of inputs") unless ref $inputs eq 'ARRAY' && @$inputs;
+
+    my (@entries, @logs);
+    for my $i (0 .. $#$inputs) {
+        my $input = $inputs->[$i];
+        Carp::croak("Link input $i must be a hash reference") unless ref $input eq 'HASH';
+        if (defined $input->{source}) {
+            my ($image, $log) = $self->_compile_relocatable($input);
+            push @logs, $log if length $log;
+            push @entries,
+                [
+                ($image =~ /\A\x7fELF/ ? $LINK_INPUT{cubin} : $LINK_INPUT{ptx}), $image,
+                $input->{name} // "input$i.cu",                                  0
+                ];
+        }
+        elsif (defined $input->{file}) {
+            Carp::croak("No such file: $input->{file}") unless -f $input->{file};
+            my ($ext) = $input->{file} =~ /\.(\w+)\z/;
+            my $type = $LINK_EXTENSION{ $ext // '' }
+                // Carp::croak("Cannot tell the type of $input->{file} (expected .ptx, .cubin, .fatbin, .o or .a)");
+            push @entries, [ $LINK_INPUT{$type}, $input->{file}, $input->{file}, 1 ];
+        }
+        else {
+            my @types   = grep      { defined $input->{$_} } sort keys %LINK_INPUT;
+            my @unknown = sort grep { !exists $LINK_INPUT{$_} && $_ ne 'name' } keys %$input;
+            Carp::croak("Link input $i needs exactly one of source, file, " . join(', ', sort keys %LINK_INPUT))
+                unless @types == 1 && !@unknown;
+            push @entries, [ $LINK_INPUT{ $types[0] }, $input->{ $types[0] }, $input->{name} // "input$i", 0 ];
+        }
+    }
+
+    my ($image, $log) = CUDA::DriverAPI::_link($self->_context, \@entries);
+    push @logs, $log if length $log;
+    return $self->_program(CUDA::DriverAPI::_load_library_data($self->_context, $image), $image, join("\n", @logs), {});
+}
+
+# Source for link: relocatable device code (-rdc), as PTX for the device's
+# virtual architecture unless the caller chose one.
+sub _compile_relocatable ($self, $input) {
+    my %known   = map       { $_ => 1 } qw(source name options);
+    my @unknown = sort grep { !$known{$_} } keys %$input;
+    Carp::croak("Unknown link input key: @unknown") if @unknown;
+    my $options = $input->{options} // [];
+    Carp::croak("options must be an array reference") unless ref $options eq 'ARRAY';
+
+    my @options = (@$options, '--relocatable-device-code=true');
+    push @options, $self->_default_arch =~ s/=sm_/=compute_/r
+        unless grep { /\A(?:-arch|--gpu-architecture)\b/ } @options;
+    push @options, map { "--include-path=$_" } _toolkit_include_dirs();
+    my ($image, $log) = CUDA::DriverAPI::_compile($input->{source}, $input->{name} // 'kernel.cu', \@options, []);
+    return ($image, $log);
+}
+
 sub host_buffer ($self, %args) {
     my ($data, $size) = @args{qw(data size)};
     Carp::croak("Specify exactly one of data or size") unless defined($data) xor defined($size);
@@ -480,6 +553,18 @@ Allocates page-locked host memory and returns a
 L<CUDA::DriverAPI::HostBuffer>, for asynchronous copies with
 L<CUDA::DriverAPI::Buffer/copy_from> and L<CUDA::DriverAPI::Buffer/copy_to>.
 
+=item C<< $dev->managed_buffer(size => $bytes) >>
+
+=item C<< $dev->managed_buffer(data => $bytes) >>
+
+Allocates managed (unified) memory and returns a L<CUDA::DriverAPI::Buffer>.
+The driver migrates it between host and device on demand, so it may be larger
+than the free device memory on devices that support oversubscription. It is
+read and written like any buffer; this module does not touch it directly from
+the host, which is unsafe while kernels run on devices without
+C<concurrent_managed_access> (e.g. under WSL). Croaks if the device has no
+C<managed_memory>.
+
 =back
 
 =head2 Streams and events
@@ -559,6 +644,24 @@ an invalid image is reported when a kernel is first looked up in it.
 =item C<< $dev->load_file($path, lowered_names => \%names) >>
 
 The same for a cubin, fatbin or PTX file.
+
+=item C<< $dev->link_code(\@inputs) >>
+
+Links separately compiled device code, e.g. kernels that call C<__device__>
+functions defined in another source, and returns the loaded
+L<CUDA::DriverAPI::Program>. Its C<image> is the linked cubin and its C<log>
+holds the compiler and linker messages. Each input is a hash reference:
+
+    { source => $cuda_source, name => 'a.cu', options => [ ... ] }
+    { ptx => $ptx }    { cubin => $cubin }    { fatbin => $fatbin }
+    { object => $o }   { library => $a }      { file => 'path.ptx' }
+
+A C<source> is compiled with C<--relocatable-device-code=true>, to PTX for
+the device's architecture unless C<options> choose one. A C<file> is typed by
+its extension (C<.ptx>, C<.cubin>, C<.fatbin>, C<.o>, C<.a>), so
+F<libcudadevrt.a> of the toolkit can be added for dynamic parallelism.
+C<name> is used in messages. A link error dies with a
+L<CUDA::DriverAPI::Error> whose C<log> holds the linker output.
 
 =back
 

@@ -38,6 +38,49 @@ sub record ($self, $event = undef) {
     return $event;
 }
 
+sub capture ($self, $code) {
+    Carp::croak("Expected a code reference") unless ref $code eq 'CODE';
+    my $device = $self->_device;
+    my $ctx    = $device->_context;
+    my @keep;
+
+    CUDA::DriverAPI::_stream_begin_capture($ctx, $self->{handle});
+    my $error;
+    try {
+        local $CUDA::DriverAPI::Graph::KEEP = \@keep;
+        $device->with_stream($self, $code);
+    }
+    catch ($e) {
+        $error = $e;
+    }
+
+    # End the capture in every case, so that the stream is usable again.
+    my $graph;
+    try {
+        $graph = CUDA::DriverAPI::_stream_end_capture($ctx, $self->{handle});
+    }
+    catch ($e) {
+        $error //= $e;
+    }
+    if (defined $error) {
+        CUDA::DriverAPI::_graph_destroy($ctx, $graph) if $graph;
+        die $error;
+    }
+
+    my $exec;
+    try {
+        $exec = CUDA::DriverAPI::_graph_instantiate($ctx, $graph);
+    }
+    catch ($e) {
+        CUDA::DriverAPI::_graph_destroy($ctx, $graph);
+        die $e;
+    }
+    my $handles = [ $graph, $exec ];
+    my $key     = "graph:$exec";
+    return CUDA::DriverAPI::Graph->_new($device, $handles, $key,
+        $device->_own_resource($key, \&CUDA::DriverAPI::Graph::_destroy_handles, $handles), \@keep);
+}
+
 sub release ($self) {
     my $device = delete $self->{device} or return false;
     $device->_release_resource($self->{key}, $self->{token});
@@ -131,6 +174,19 @@ end of the stream and returns it.
 
 Makes later work on the stream wait until C<$event> has completed, without
 blocking Perl. Returns the stream.
+
+=item C<< $stream->capture(sub { ... }) >>
+
+Records instead of runs: calls the code with this stream as the current
+stream, records the kernel launches, fills and copies it queues, and returns
+a L<CUDA::DriverAPI::Graph> that replays them. Nothing runs during the
+capture.
+
+Inside the code, use buffers, host buffers and kernels created beforehand.
+Allocating, freeing, synchronizing and copying from or to Perl data are not
+allowed (they croak); use C<copy_from> and C<copy_to> with a
+L<CUDA::DriverAPI::HostBuffer> instead. If the code dies, the capture is
+discarded and the error rethrown.
 
 =item C<< $stream->priority >>
 

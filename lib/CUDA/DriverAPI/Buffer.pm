@@ -28,6 +28,7 @@ sub slice ($self, $offset, $size = undef) {
 
 sub fill ($self, $value = 0, %args) {
     CUDA::DriverAPI::Memory::_check_keys(\%args, qw(type stream));
+    CUDA::DriverAPI::Graph::_keep($self);
 
     unless (exists $args{type}) {
         Carp::croak("Invalid byte: " . ($value // 'undef'))
@@ -66,6 +67,7 @@ sub fill ($self, $value = 0, %args) {
 
 sub copy_from ($self, $src, %args) {
     CUDA::DriverAPI::Memory::_check_keys(\%args, qw(size stream));
+    CUDA::DriverAPI::Graph::_keep($self, $src);
     Carp::croak("copy_from takes a CUDA::DriverAPI::Buffer or CUDA::DriverAPI::HostBuffer")
         unless blessed $src && $src->isa('CUDA::DriverAPI::Memory');
     my $device = $self->_device;
@@ -92,6 +94,7 @@ sub copy_from ($self, $src, %args) {
 
 sub copy_to ($self, $dst, %args) {
     CUDA::DriverAPI::Memory::_check_keys(\%args, qw(size stream));
+    CUDA::DriverAPI::Graph::_keep($self, $dst);
     if (blessed $dst && $dst->isa(__PACKAGE__)) {
         $dst->copy_from($self, %args);
         return $self;
@@ -149,7 +152,13 @@ sub _kernel_ptr ($self, $device) {
     return $self->{ptr};
 }
 
-sub _check_stream ($self, $stream) { return }
+# Copies from and to Perl data go through memory that is gone when the call
+# returns, so a graph could not replay them.
+sub _check_stream ($self, $stream) {
+    Carp::croak("Perl data cannot be copied during a capture; use copy_from and copy_to with a host buffer")
+        if $CUDA::DriverAPI::Graph::KEEP;
+    return;
+}
 
 sub _put ($self, $data, $offset, $stream) {
     my $device = $self->_device;

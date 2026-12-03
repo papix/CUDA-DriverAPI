@@ -60,3 +60,9 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   `throw_error` in the XS; argument errors are plain `croak` messages. All
   packages of the distribution are in `%Carp::Internal`, so both report the
   caller's line.
+- Graphs replay raw pointers: while `Stream->capture` runs,
+  `$CUDA::DriverAPI::Graph::KEEP` collects the objects that captured work uses
+  (`Graph::_keep` in kernel launches, fills and copies) so the graph keeps them
+  alive. New methods that queue device work must call it, and copies from Perl
+  data must refuse to run during a capture (their staging memory is gone when
+  the call returns).

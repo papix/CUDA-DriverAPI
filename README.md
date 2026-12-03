@@ -67,6 +67,10 @@ The objects are:
     timing. Without a stream, everything runs in order on the legacy default
     stream.
 
+- [CUDA::DriverAPI::Graph](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AGraph)
+
+    Work recorded from a stream with `capture` and replayed with one call.
+
 - [CUDA::DriverAPI::Program](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AProgram)
 
     Compiled or loaded code.
@@ -118,7 +122,9 @@ nested array, and `read_array` into an ndarray 0.4 ms against 4.5 ms.
 for the driver to take or return the data. Time GPU work with events rather
 than with the wall clock.
 - Look kernels up once and reuse them (`configure` returns a reusable
-launcher), rather than calling `kernel` before every launch.
+launcher), rather than calling `kernel` before every launch. For a fixed
+sequence of launches repeated many times, capture it once into a
+[graph](https://metacpan.org/pod/CUDA%3A%3ADriverAPI%3A%3AGraph) and replay that.
 - NVRTC takes a noticeable time on the first compile. Save `$program->image`
 to a file keyed by `compute_capability` and `load` it in later runs; see
 `eg/matmul.pl`.

@@ -15,13 +15,14 @@ use CUDA::DriverAPI::Buffer;
 use CUDA::DriverAPI::HostBuffer;
 use CUDA::DriverAPI::Stream;
 use CUDA::DriverAPI::Event;
+use CUDA::DriverAPI::Graph;
 use CUDA::DriverAPI::Program;
 use CUDA::DriverAPI::Kernel;
 
 # Errors are reported at the caller's line, not inside this distribution.
 $Carp::Internal{$_}++
     for 'CUDA::DriverAPI',
-    map { "CUDA::DriverAPI::$_" } qw(Error Device Memory Buffer HostBuffer Stream Event Program Kernel);
+    map { "CUDA::DriverAPI::$_" } qw(Error Device Memory Buffer HostBuffer Stream Event Graph Program Kernel);
 
 sub device ($class, $ordinal = 0) {
     return CUDA::DriverAPI::Device->_new($ordinal);
@@ -119,6 +120,10 @@ Queues of device work that may overlap, and markers in them for ordering and
 timing. Without a stream, everything runs in order on the legacy default
 stream.
 
+=item L<CUDA::DriverAPI::Graph>
+
+Work recorded from a stream with C<capture> and replayed with one call.
+
 =item L<CUDA::DriverAPI::Program>
 
 Compiled or loaded code.
@@ -195,7 +200,9 @@ than with the wall clock.
 =item *
 
 Look kernels up once and reuse them (C<configure> returns a reusable
-launcher), rather than calling C<kernel> before every launch.
+launcher), rather than calling C<kernel> before every launch. For a fixed
+sequence of launches repeated many times, capture it once into a
+L<graph|CUDA::DriverAPI::Graph> and replay that.
 
 =item *
 
