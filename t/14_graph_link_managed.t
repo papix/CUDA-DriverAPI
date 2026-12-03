@@ -100,7 +100,7 @@ subtest 'invalid work during a capture' => sub {
     }, qr/Looking up a kernel for the first time is not allowed during a capture/;
     like dies {
         $stream->capture(sub { $program->global('unused_variable') })
-    }, qr/Looking up a variable is not allowed during a capture/;
+    }, qr/Looking up a variable for the first time is not allowed during a capture/;
     ok lives {
         $stream->capture(sub { $program->kernel('add') })
     }, 'a kernel looked up before is fine';

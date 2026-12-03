@@ -50,18 +50,27 @@ sub kernel ($self, $name, %args) {
 
 sub global ($self, $name) {
     Carp::croak("A variable name is required") unless defined $name && length $name;
-    CUDA::DriverAPI::Graph::_refuse('Looking up a variable');
     my $device = $self->_device;
-    my ($ptr, $size) =
-        CUDA::DriverAPI::_library_global($device->_context, $self->{library},
-        $self->{lowered}{$name} // $self->{lowered}{"&$name"} // $name);
+    my ($ptr, $size) = @{
+        $self->{globals}{$name} //= do {
+
+            # Like a first kernel lookup, this may load code.
+            CUDA::DriverAPI::Graph::_refuse('Looking up a variable for the first time');
+            [
+                CUDA::DriverAPI::_library_global(
+                    $device->_context, $self->{library},
+                    $self->{lowered}{$name} // $self->{lowered}{"&$name"} // $name
+                )
+            ];
+        }
+    };
     return CUDA::DriverAPI::Buffer->_new($device, $ptr, $size, program => $self);
 }
 
 sub release ($self) {
     my $device = delete $self->{device} or return false;
     $device->_release_library($self->{key}, $self->{token});
-    $self->{functions} = {};
+    $self->@{qw(functions globals)} = ({}, {});
     return true;
 }
 
