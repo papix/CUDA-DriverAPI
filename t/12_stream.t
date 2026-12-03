@@ -210,6 +210,34 @@ subtest 'copies between device buffers' => sub {
     like dies { $dst->copy_from($src, at => 1) }, qr/Unknown argument: at/;
 };
 
+subtest 'freeing memory or code that a stream still uses waits for it' => sub {
+    my $stream = $dev->stream(non_blocking => 1);
+    {
+        my $data = $dev->buffer(size => 4);
+        $slow_set->launch(%one, args => [ $data, 1, $cycles ], stream => $stream);
+        ok !$stream->is_done, 'the kernel is running';
+    }
+    ok $stream->is_done, 'freeing its buffer waited for the kernel';
+
+    # The program exists only for this statement, so it is unloaded while
+    # its kernel still runs; the buffer outlives it.
+    my $kept = $dev->buffer(data => pack('l', 0));
+    $dev->load($program->image)
+        ->kernel('slow_set', signature => [qw(ptr i32 i64)])
+        ->launch(%one, args => [ $kept, 5, $cycles ], stream => $stream);
+    ok $stream->is_done, 'unloading its program waited for the kernel';
+    is unpack('l', $kept->read), 5;
+
+    {
+        my $host = $dev->host_buffer(size => 4);
+        my $data = $dev->buffer(size => 4);
+        $slow_set->launch(%one, args => [ $data, 1, $cycles ], stream => $stream);
+        $data->copy_to($host, stream => $stream);
+    }
+    ok $stream->is_done,            'freeing a host buffer waited for its copy';
+    ok lives { $dev->synchronize }, 'and nothing failed';
+};
+
 subtest 'release and destroy' => sub {
     my $stream = $dev->stream;
     my $event  = $dev->event;
