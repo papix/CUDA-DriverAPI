@@ -51,7 +51,7 @@ __END__
 
 =head1 NAME
 
-CUDA::DriverAPI - CUDA bindings for Perl using CUDA Driver API
+CUDA::DriverAPI - Run CUDA kernels from Perl with the CUDA Driver API and NVRTC
 
 =head1 SYNOPSIS
 

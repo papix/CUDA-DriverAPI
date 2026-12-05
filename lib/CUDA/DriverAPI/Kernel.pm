@@ -269,7 +269,7 @@ reported by the next of these.
 
 =over 4
 
-=item C<< $kernel->launch(grid => \@grid, block => \@block, shared => $bytes, stream => $stream, args => \@args) >>
+=item C<< $kernel->launch(grid => \@grid, block => \@block, shared => $bytes, stream => $stream, cooperative => 1, args => \@args) >>
 
 Launches the kernel. C<grid> and C<block> are the grid size in blocks and the
 block size in threads, each a number or an array reference of 1 to 3 sizes
@@ -319,7 +319,8 @@ How many blocks of this size can be resident on one multiprocessor at once.
 
 The block size that maximizes occupancy. In list context it returns
 C<($min_grid, $block)>, in the order of C<cuOccupancyMaxPotentialBlockSize>,
-where C<$min_grid> is the smallest grid that fills the device. C<max_block> caps
+where C<$min_grid> is the smallest grid that fills the device; in scalar
+context only C<$block>. C<max_block> caps
 the block size (default: no cap).
 
 =item C<< $kernel->name >>

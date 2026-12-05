@@ -69,9 +69,15 @@ sub global ($self, $name) {
 
 sub release ($self) {
     my $device = delete $self->{device} or return false;
+    my $live   = $device->_owns($self->{key}, $self->{token});
     $device->_release_library($self->{key}, $self->{token});
     $self->@{qw(functions globals)} = ({}, {});
-    return true;
+    return $live;
+}
+
+sub _is_live ($self) {
+    my $device = $self->{device} // return false;
+    return $device->_owns($self->{key}, $self->{token});
 }
 
 sub DESTROY ($self) {
@@ -156,7 +162,8 @@ The L<CUDA::DriverAPI::Device> the code is loaded on.
 =item C<< $program->release >>
 
 Unloads the code now instead of when the object goes out of scope. Its
-kernels can no longer be launched. Returns false if already released.
+kernels can no longer be launched. Returns false if it was already released,
+including by L<CUDA::DriverAPI::Device/destroy>.
 
 =back
 

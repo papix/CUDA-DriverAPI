@@ -17,8 +17,9 @@ sub device ($self) {
 
 sub free ($self) {
     my $device = delete $self->{device} or return false;
+    my $live   = $device->_owns($self->{key}, $self->{token});
     $device->_release_resource($self->{key}, $self->{token});
-    return true;
+    return $live;
 }
 
 sub DESTROY ($self) {
@@ -106,7 +107,7 @@ sub _check_stream ($self, $stream) {
 
 sub _put ($self, $data, $offset, $stream) {
     $self->_ready('write');
-    CUDA::DriverAPI::_host_write($self->{ptr} + $offset, $data);
+    CUDA::DriverAPI::_host_write($self->{ptr} + $offset, $data, $self->{size} - $offset);
     return;
 }
 
@@ -151,7 +152,7 @@ CUDA::DriverAPI::HostBuffer - Page-locked host memory for asynchronous copies
 
     $host->write_array(\@values, type => 'f32');
     $buffer->copy_from($host, stream => $stream);    # returns at once
-    $kernel->launch(%config, args => [ $buffer, $n ], stream => $stream);
+    $kernel->launch(grid => ($n + 255) >> 8, block => 256, args => [ $buffer, $n ], stream => $stream);
     $buffer->copy_to($host, stream => $stream);
     my $result = $host->read_array(type => 'f32', dims => [$n]);
 
@@ -191,8 +192,8 @@ The L<CUDA::DriverAPI::Device> it was allocated through.
 
 =item C<< $host->free >>
 
-Waits for the device and frees the memory now. Returns false if already
-freed.
+Waits for the device and frees the memory now. Returns false if it was
+already freed, including by L<CUDA::DriverAPI::Device/destroy>.
 
 =back
 

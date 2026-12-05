@@ -96,6 +96,7 @@ subtest 'slices share the memory' => sub {
     my $child  = $parent->slice(0);
     $parent->free;
     like dies { $child->read }, qr/The buffer has already been freed/, 'but not past an explicit free';
+    ok !$child->free, 'freeing a slice of freed memory returns false';
 
     ok $view->free,  'freeing a slice only detaches it';
     ok !$view->free, 'second free is a no-op';
@@ -170,8 +171,13 @@ subtest 'destroy releases buffers that are still alive' => sub {
     my $scoped = CUDA::DriverAPI->device;
     my $buffer = $scoped->buffer(size => 16);
 
+    my $view    = $buffer->slice(0, 8);
+    my $wrapped = $scoped->wrap_buffer(ptr => $buffer->ptr, size => 16);
+
     ok $scoped->destroy;
-    ok lives { $buffer->free }, 'freeing afterwards is a no-op';
+    ok !$buffer->free,  'freeing afterwards is a no-op that returns false';
+    ok !$view->free,    'for slices too';
+    ok !$wrapped->free, 'and wrapped buffers';
 };
 
 subtest 'released buffers are refused as kernel arguments' => sub {

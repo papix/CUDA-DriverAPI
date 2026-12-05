@@ -291,6 +291,9 @@ sub _lowered_names ($names) {
 }
 
 sub destroy ($self) {
+
+    # The capturing stream and the context must outlive the capture.
+    CUDA::DriverAPI::Graph::_refuse('Destroying the device');
     my $ctx = delete $self->{context} or return false;
 
     # A forked child inherits the objects but not a usable CUDA context:
@@ -384,6 +387,11 @@ sub _own ($self, $handle) {
 
 sub _owns ($self, $handle, $token) {
     return defined $token && ($self->{owners}{$handle} // 0) == $token;
+}
+
+# Whether the context is still retained (not destroyed).
+sub _is_live ($self) {
+    return defined $self->{context};
 }
 
 # Called by Buffer and Program when they go away. A no-op once the context or
@@ -533,9 +541,9 @@ Returned by L<CUDA::DriverAPI/device>. It retains the device's primary
 context (shared with the CUDA Runtime API and with every other object for the
 same device) and allocates memory and loads code on it.
 
-Buffers and programs keep their device object alive. The context is released
-when the device object and everything created from it have gone out of scope,
-or by C<destroy>.
+Every object created from it (buffers, programs, streams, events) keeps its
+device object alive. The context is released when the device object and
+everything created from it have gone out of scope, or by C<destroy>.
 
 =head1 METHODS
 
@@ -678,8 +686,8 @@ L<CUDA::DriverAPI::Program>.
 
 C<name> is the file name shown in compiler messages (default: C<kernel.cu>).
 C<options> is an array reference of NVRTC options such as C<-std=c++20>.
-Unless it contains C<--gpu-architecture>, the code is compiled for the
-device's own architecture (a cubin), or for the newest older virtual
+Unless it contains C<--gpu-architecture> (or C<-arch>), the code is compiled
+for the device's own architecture (a cubin), or for the newest older virtual
 architecture NVRTC knows (PTX, compiled by the driver). The headers of the
 CUDA Toolkit the module was built with (e.g. C<cuda_fp16.h>,
 C<< cuda/std/... >>) are found without options; directories given with C<-I>
@@ -743,7 +751,8 @@ raised by a kernel.
 Waits for pending work, frees all memory, streams, events and code of this
 object, and releases the primary context. Objects created from it can no
 longer be used. Called automatically when the object and everything created
-from it have gone out of scope. Returns false if already destroyed.
+from it have gone out of scope. Returns false if already destroyed. Croaks
+during a L<CUDA::DriverAPI::Stream/capture>.
 
 =back
 

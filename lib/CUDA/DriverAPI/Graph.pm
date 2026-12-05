@@ -52,9 +52,10 @@ sub launch ($self, %args) {
 
 sub release ($self) {
     my $device = delete $self->{device} or return false;
+    my $live   = $device->_owns($self->{key}, $self->{token});
     $device->_release_resource($self->{key}, $self->{token});
     $self->@{qw(keep copied)} = ([], []);
-    return true;
+    return $live;
 }
 
 sub DESTROY ($self) {
@@ -84,16 +85,24 @@ sub _keep (@objects) {
     return;
 }
 
+# Each handle is forgotten once destroyed, so that a retry after a failure
+# (Device::destroy keeps the record) destroys only what is left.
 sub _destroy_handles ($ctx, $handles) {
-    my ($graph, $exec) = @$handles;
-    try {
-        CUDA::DriverAPI::_graph_exec_destroy($ctx, $exec) if $exec;
+    my $error;
+    if ($handles->[1]) {
+        try {
+            CUDA::DriverAPI::_graph_exec_destroy($ctx, $handles->[1]);
+            $handles->[1] = 0;
+        }
+        catch ($e) {
+            $error = $e;
+        }
     }
-    catch ($e) {
-        CUDA::DriverAPI::_graph_destroy($ctx, $graph);
-        die $e;
+    if ($handles->[0]) {
+        CUDA::DriverAPI::_graph_destroy($ctx, $handles->[0]);
+        $handles->[0] = 0;
     }
-    CUDA::DriverAPI::_graph_destroy($ctx, $graph);
+    die $error if defined $error;
     return;
 }
 
@@ -147,7 +156,8 @@ The L<CUDA::DriverAPI::Device> it belongs to.
 
 =item C<< $graph->release >>
 
-Destroys the graph now. Returns false if already released.
+Destroys the graph now. Returns false if it was already released, including
+by L<CUDA::DriverAPI::Device/destroy>.
 
 =back
 

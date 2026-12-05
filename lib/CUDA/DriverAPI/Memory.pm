@@ -5,9 +5,9 @@ use Scalar::Util ();
 
 our $VERSION = "v0.0.1";
 
-# The methods shared by device buffers (CUDA::DriverAPI::Buffer) and pinned
-# host buffers (CUDA::DriverAPI::HostBuffer): byte and array access with
-# bounds checks. A subclass provides the copies:
+# The methods shared by device buffers (CUDA::DriverAPI::Buffer) and
+# page-locked host buffers (CUDA::DriverAPI::HostBuffer): byte and array
+# access with bounds checks. A subclass provides the copies:
 #
 #   _put($bytes, $offset, $stream)        write a byte string
 #   _get($offset, $size, $stream)         read a byte string
@@ -247,7 +247,7 @@ __END__
 
 =head1 NAME
 
-CUDA::DriverAPI::Memory - Methods shared by device and pinned host buffers
+CUDA::DriverAPI::Memory - Methods shared by device and page-locked host buffers
 
 =head1 DESCRIPTION
 

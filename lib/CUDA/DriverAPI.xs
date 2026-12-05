@@ -1188,12 +1188,15 @@ CODE:
 }
 
 void
-_host_write(UV ptr, SV *data)
+_host_write(UV ptr, SV *data, UV limit)
 CODE:
 {
     STRLEN len;
     const char *buf = SvPVbyte(data, len);
 
+    /* The caller checked the range, but stringifying data again can give
+     * another length (overloading, ties): check the bytes actually copied. */
+    check_bounds(aTHX_ len, limit);
     if (len) {
         memcpy(INT2PTR(void *, ptr), buf, len);
     }
