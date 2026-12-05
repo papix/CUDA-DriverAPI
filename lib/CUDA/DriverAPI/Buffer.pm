@@ -319,9 +319,10 @@ kernels and reads.
 
 Sets every element of C<$type> (C<i8> to C<f64>, as for C<write_array>) to
 C<$value>, e.g. C<< $buffer->fill(1.0, type => 'f32') >>. The buffer size must
-be a whole number of elements and its address a multiple of the element size
-(which matters for slices). An 8-byte value works only if its two halves are
-equal, such as 0.
+be a whole number of elements. An 8-byte value works only if its two halves are
+equal, such as 0; it is then set 4 bytes at a time. The buffer's address must
+be a multiple of the bytes set at a time (the element size, or 4 for an 8-byte
+value), which matters for slices.
 
 =item C<< $buffer->copy_from($source, size => $bytes, stream => $stream) >>
 
