@@ -31,7 +31,10 @@ subtest 'only the expected files are shipped' => sub {
 };
 
 subtest 'no Japanese text' => sub {
-    my $output = `$^X author/check-english.pl @files 2>&1`;
+    open my $check, '-|', $^X, 'author/check-english.pl', @files or die "author/check-english.pl: $!";
+    my $output = do { local $/; <$check> }
+        // '';
+    close $check;
     is $?,      0,  'author/check-english.pl passes' or diag $output;
     is $output, '', 'nothing reported';
 };

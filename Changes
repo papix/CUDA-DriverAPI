@@ -64,8 +64,9 @@ Revision history for Perl extension CUDA-DriverAPI
       access
     - Kernel->suggested_block_size returns (min_grid, block) in list context,
       in CUDA's order
-    - Integer kernel arguments and typed fill values must be integers in the
-      type's range, instead of being wrapped or truncated silently
+    - Integer kernel arguments and typed fill values must be integers (of the
+      right sign; up to 32 bits also in range) instead of being wrapped or
+      truncated silently
     - Frees requested during a capture run once it has ended; a free the
       driver rejects stays recorded, and destroy retries it
     - Argument errors detected in C name the caller's file and line

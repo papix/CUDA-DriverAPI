@@ -182,6 +182,12 @@ subtest 'buffers freed during a capture are freed after it' => sub {
     ok !exists $dev->{allocations}{$ptr},                                 'the free ran once the capture had ended';
     ok lives { $graph->launch(stream => $stream); $stream->synchronize }, 'and the capture succeeded';
     is $data->read_array(type => 'i32', dims => [1]), [1];
+
+    # A buffer the graph uses but that was freed during the capture: the
+    # graph never runs on the freed memory.
+    my $used   = $dev->buffer(size => 4 * $n);
+    my $unsafe = $stream->capture(sub { $add->launch(%all, args => [ $used, $n, 1 ]); $used->free });
+    like dies { $unsafe->launch(stream => $stream) }, qr/The buffer has already been freed/;
 };
 
 subtest 'release and destroy' => sub {

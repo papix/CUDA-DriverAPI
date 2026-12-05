@@ -22,7 +22,7 @@ if (@ARGV && $ARGV[0] eq '--commits') {
         say substr($sha =~ s/\A\s+//r, 0, 12), ": Japanese text in the commit message";
         $found = 1;
     }
-    close $log;
+    close $log or die "git log failed ($?)\n";
 }
 else {
     my @files = @ARGV ? @ARGV : do {

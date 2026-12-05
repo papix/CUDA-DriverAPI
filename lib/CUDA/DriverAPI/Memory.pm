@@ -70,7 +70,7 @@ sub _at_caller ($code) {
     return $result[0] if $ok;
     my $error = $@;
     die $error if ref $error;
-    Carp::croak($error =~ s/ at \S+ line \d+\.\n\z//r);
+    Carp::croak($error =~ s/ at \S+ line \d+(?:, <[^>]*> (?:line|chunk) \d+)?\.\n\z//r);
 }
 
 sub ptr  ($self) { return $self->{ptr} }
