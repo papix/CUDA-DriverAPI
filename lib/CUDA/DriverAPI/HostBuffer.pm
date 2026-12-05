@@ -105,7 +105,8 @@ sub _check_stream ($self, $stream) {
 
 sub _put ($self, $data, $offset, $stream) {
     $self->_ready('write');
-    CUDA::DriverAPI::_host_write($self->{ptr} + $offset, $data, $self->{size} - $offset);
+    my $room = $offset < $self->{size} ? $self->{size} - $offset : 0;    # never wraps around as a UV
+    CUDA::DriverAPI::_host_write($self->{ptr} + $offset, $data, $room);
     return;
 }
 

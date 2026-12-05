@@ -266,14 +266,14 @@ subtest 'device objects during a capture' => sub {
     is \@destroyed, [ 'after', 'after' ];
     is \@warnings, [], 'without warnings';
 
-    my $synchronize = \&CUDA::DriverAPI::_synchronize;
-    local *CUDA::DriverAPI::_synchronize = sub (@) { die "injected\n" };
-    ok lives {
-        $stream->capture(sub { my $scoped = CUDA::DriverAPI->device })
-    }, 'a failed deferred destroy does not die';
+    {
+        local *CUDA::DriverAPI::_synchronize = sub (@) { die "injected\n" };
+        ok lives {
+            $stream->capture(sub { my $scoped = CUDA::DriverAPI->device })
+        }, 'a failed deferred destroy does not die';
+    }
     like \@warnings, [qr/\(in cleanup\) injected/], 'but warns like DESTROY';
     is \@destroyed, [ 'after', 'after', 'after' ], 'and still releases the context';
-    *CUDA::DriverAPI::_synchronize = $synchronize;
     ok lives { $dev->buffer(size => 4)->fill(0)->read }, 'the device is usable afterwards';
 };
 
