@@ -52,8 +52,7 @@ sub launch ($self, %args) {
 
 sub release ($self) {
     my $device = delete $self->{device} or return false;
-    my $live   = $device->_owns($self->{key}, $self->{token});
-    $device->_release_resource($self->{key}, $self->{token});
+    my $live   = $device->_release_resource($self->{key}, $self->{token});
     $self->@{qw(keep copied)} = ([], []);
     return $live;
 }

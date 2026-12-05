@@ -112,9 +112,7 @@ sub _destroy_quietly ($ctx, $graph) {
 
 sub release ($self) {
     my $device = delete $self->{device} or return false;
-    my $live   = $device->_owns($self->{key}, $self->{token});
-    $device->_release_resource($self->{key}, $self->{token});
-    return $live;
+    return $device->_release_resource($self->{key}, $self->{token});
 }
 
 sub DESTROY ($self) {
@@ -221,8 +219,8 @@ queuing work on another stream, launching a graph, starting another capture
 and destroying the device. Use C<copy_from> and C<copy_to> with a
 L<CUDA::DriverAPI::HostBuffer> for data. Memory, code, streams and events
 released during the capture (explicitly or by going out of scope) become
-unusable at once, and are freed once it has ended. If the code dies, the capture is discarded and the error
-rethrown.
+unusable at once, and are freed once it has ended. If the code dies, the
+capture is discarded and the error rethrown.
 
 =item C<< $stream->priority >>
 

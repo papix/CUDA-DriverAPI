@@ -225,22 +225,36 @@ subtest 'device objects during a capture' => sub {
         $stream->capture(sub { undef $gone })
     }, 'and so is dropping it';
 
-    my $inner;
+    my @destroyed;
+    no warnings 'redefine';
+    my $release = \&CUDA::DriverAPI::_destroy;
+    local *CUDA::DriverAPI::_destroy = sub (@args) {
+        push @destroyed, $CUDA::DriverAPI::Graph::KEEP ? 'during' : 'after';
+        $release->(@args);
+    };
     ok lives {
         $stream->capture(
             sub {
                 my $scoped = CUDA::DriverAPI->device;
                 my $event  = $scoped->event;    # released with it, after the capture
-                $inner = $scoped;
-                Scalar::Util::weaken($inner);
             }
         )
     }, 'another device object can go out of scope';
-    ok !defined $inner, 'and is destroyed once the capture has ended';
+    is \@destroyed, ['after'], 'and is destroyed once the capture has ended';
     like dies {
         $stream->capture(sub { my $scoped = CUDA::DriverAPI->device; die "inner\n" })
     }, qr/\Ainner\n\z/, 'also when the code dies';
+    is \@destroyed, [ 'after', 'after' ];
     is \@warnings, [], 'without warnings';
+
+    my $synchronize = \&CUDA::DriverAPI::_synchronize;
+    local *CUDA::DriverAPI::_synchronize = sub (@) { die "injected\n" };
+    ok lives {
+        $stream->capture(sub { my $scoped = CUDA::DriverAPI->device })
+    }, 'a failed deferred destroy does not die';
+    like \@warnings, [qr/\(in cleanup\) injected/], 'but warns like DESTROY';
+    is \@destroyed, [ 'after', 'after', 'after' ], 'and still releases the context';
+    *CUDA::DriverAPI::_synchronize = $synchronize;
     ok lives { $dev->buffer(size => 4)->fill(0)->read }, 'the device is usable afterwards';
 };
 

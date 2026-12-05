@@ -44,9 +44,7 @@ sub elapsed_since ($self, $start) {
 
 sub release ($self) {
     my $device = delete $self->{device} or return false;
-    my $live   = $device->_owns($self->{key}, $self->{token});
-    $device->_release_resource($self->{key}, $self->{token});
-    return $live;
+    return $device->_release_resource($self->{key}, $self->{token});
 }
 
 sub DESTROY ($self) {

@@ -69,8 +69,7 @@ sub global ($self, $name) {
 
 sub release ($self) {
     my $device = delete $self->{device} or return false;
-    my $live   = $device->_owns($self->{key}, $self->{token});
-    $device->_release_library($self->{key}, $self->{token});
+    my $live   = $device->_release_library($self->{key}, $self->{token});
     $self->@{qw(functions globals)} = ({}, {});
     return $live;
 }

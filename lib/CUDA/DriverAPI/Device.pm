@@ -331,10 +331,16 @@ sub DESTROY ($self) {
 
     # A device object going out of scope during a capture (another object for
     # the same device: the capturing stream keeps its own alive) is destroyed
-    # once the capture has ended, like the frees.
+    # once the capture has ended, like the frees. The handles move to a copy,
+    # so that this object is not resurrected.
     if ($CUDA::DriverAPI::Graph::DEFERRED && $self->{context}) {
-        my $device = $self;
-        push @$CUDA::DriverAPI::Graph::DEFERRED, sub { $device->destroy };
+        my $copy = bless {%$self}, ref $self;
+        %$self = ();
+        push @$CUDA::DriverAPI::Graph::DEFERRED, sub {
+            try { $copy->destroy } catch ($e) {
+                warn "\t(in cleanup) $e"
+            }
+        };
         return;
     }
     $self->destroy;
@@ -412,7 +418,7 @@ sub _is_live ($self) {
 # instead of leaking it. During a capture, where the driver refuses frees, the
 # driver call waits until the capture has ended.
 sub _release_allocation ($self, $ptr, $token) {
-    return unless $self->_owns($ptr, $token);
+    return false unless $self->_owns($ptr, $token);
     delete $self->{owners}{$ptr};
     $self->_release_now_or_later(
         sub {
@@ -421,11 +427,11 @@ sub _release_allocation ($self, $ptr, $token) {
             delete $self->{allocations}{$ptr};
         }
     );
-    return;
+    return true;
 }
 
 sub _release_library ($self, $key, $token) {
-    return unless $self->_owns($key, $token);
+    return false unless $self->_owns($key, $token);
     delete $self->{owners}{$key};
     $self->_release_now_or_later(
         sub {
@@ -435,7 +441,7 @@ sub _release_library ($self, $key, $token) {
             delete $self->{libraries}{$key};
         }
     );
-    return;
+    return true;
 }
 
 sub _own_resource ($self, $key, $destructor, $handle) {
@@ -444,7 +450,7 @@ sub _own_resource ($self, $key, $destructor, $handle) {
 }
 
 sub _release_resource ($self, $key, $token) {
-    return unless $self->_owns($key, $token);
+    return false unless $self->_owns($key, $token);
     delete $self->{owners}{$key};
     $self->_release_now_or_later(
         sub {
@@ -453,7 +459,7 @@ sub _release_resource ($self, $key, $token) {
             delete $self->{resources}{$key};
         }
     );
-    return;
+    return true;
 }
 
 sub _release_now_or_later ($self, $release) {
