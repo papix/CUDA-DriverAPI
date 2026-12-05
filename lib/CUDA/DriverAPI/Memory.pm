@@ -30,13 +30,47 @@ our %ELEMENT_FORMAT = (
 );
 #>>>
 
+# The ranges of the integer types up to 32 bits; pack() would silently wrap
+# values outside them. 64-bit types are only checked to be integers of the
+# right sign, since Perl numbers cannot hold all of their values exactly.
+#<<< keep the pairs aligned
+my %INTEGER_RANGE = (
+    i8  => [ -128, 127 ],                 u8  => [ 0, 255 ],
+    i16 => [ -32768, 32767 ],             u16 => [ 0, 65535 ],
+    i32 => [ -2147483648, 2147483647 ],   u32 => [ 0, 4294967295 ],
+);
+#>>>
+
+# Why $value cannot be stored as $type, or undef if it can.
+sub _element_problem ($type, $value) {
+    return 'not a number' unless defined $value && !ref $value && Scalar::Util::looks_like_number($value);
+    return if $type eq 'f32' || $type eq 'f64';
+    return 'not an integer' unless $value =~ /\A\s*[-+]?[0-9]+\s*\z/ || ($value == int($value) && $value - $value == 0);
+    return 'negative' if $type =~ /\Au/ && $value < 0;
+    my $range = $INTEGER_RANGE{$type} or return;
+    return "outside $range->[0]..$range->[1]" if $value < $range->[0] || $value > $range->[1];
+    return;
+}
+
 # One element of a numeric type, packed as the device stores it.
 sub _pack_element ($type, $value) {
     my $format = defined $type ? $ELEMENT_FORMAT{$type} : undef;
     Carp::croak("Unknown element type: " . ($type // 'undef')) unless $format;
-    Carp::croak("Invalid $type value: " . ($value // 'undef'))
-        unless defined $value && !ref $value && Scalar::Util::looks_like_number($value);
+    if (my $problem = _element_problem($type, $value)) {
+        Carp::croak("Invalid $type value: " . ($value // 'undef') . " ($problem)");
+    }
     return pack $format, $value;
+}
+
+# Runs an XS call whose argument errors are plain croaks, and reports them at
+# the caller's line instead of inside this distribution.
+sub _at_caller ($code) {
+    my @result;
+    my $ok = eval { @result = $code->(); 1 };
+    return $result[0] if $ok;
+    my $error = $@;
+    die $error if ref $error;
+    Carp::croak($error =~ s/ at \S+ line \d+(?:, <[^>]*> (?:line|chunk) \d+)?\.\n\z//r);
 }
 
 sub ptr  ($self) { return $self->{ptr} }
@@ -47,7 +81,7 @@ sub write ($self, $data, %args) {
     $self->_check_stream($args{stream});
     my $offset = $args{offset} // 0;
     $self->_check_range($offset, CUDA::DriverAPI::_byte_length($data));
-    $self->_put($data, $offset, $args{stream});
+    _at_caller(sub { $self->_put($data, $offset, $args{stream}) });
     return $self;
 }
 
@@ -57,18 +91,18 @@ sub read ($self, %args) {
     my $offset = $args{offset} // 0;
     my $size   = $args{size}   // ($offset =~ /\A[0-9]+\z/ && $offset < $self->{size} ? $self->{size} - $offset : 0);
     $self->_check_range($offset, $size);
-    return $self->_get($offset, $size, $args{stream});
+    return _at_caller(sub { $self->_get($offset, $size, $args{stream}) });
 }
 
 sub write_array ($self, $array, %args) {
     _check_keys(\%args, qw(type rank stream));
     $self->_check_stream($args{stream});
-    return $self->_write_pdl($array, %args) if _is_pdl($array);
+    return _at_caller(sub { $self->_write_pdl($array, %args) }) if _is_pdl($array);
 
     my $type = $args{type} // Carp::croak("type is required");
     my $rank = $args{rank} // 1;
     Carp::croak("Invalid rank: $rank (expected 1 to 3)") unless $rank =~ /\A[1-3]\z/;
-    return $self->_array_put($array, $type, $rank, $args{stream});
+    return _at_caller(sub { $self->_array_put($array, $type, $rank, $args{stream}) });
 }
 
 sub read_array ($self, %args) {
@@ -85,7 +119,7 @@ sub read_array ($self, %args) {
     Carp::croak("as must be 'array' or 'pdl'") unless $as eq 'array' || $as eq 'pdl';
     Carp::croak("into is an ndarray, which as => 'array' cannot fill") if $as eq 'array' && _is_pdl($args{into});
 
-    return $self->_read_pdl($type, $dims, $args{into}, $args{stream}) if $as eq 'pdl';
+    return _at_caller(sub { $self->_read_pdl($type, $dims, $args{into}, $args{stream}) }) if $as eq 'pdl';
 
     # A nested array gets the rows before its first zero size even when it is
     # empty, which the size check does not bound. Allow as many rows as the
@@ -99,7 +133,7 @@ sub read_array ($self, %args) {
         }
         $rows *= $dim;
     }
-    return $self->_array_get($type, $dims, $args{into}, $args{stream});
+    return _at_caller(sub { $self->_array_get($type, $dims, $args{into}, $args{stream}) });
 }
 
 sub _check_keys ($args, @known) {

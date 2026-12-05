@@ -65,7 +65,11 @@ subtest 'a signature takes plain values' => sub {
     like dies { $kernel->launch(%config, args => [ [ f64 => 2 ], $x, $y, $n ]) },
         qr/Argument 0 of kernel_axpy must be a f32 value or \[f32 => value\]/;
     like dies { $kernel->launch(%config, args => [ 'abc', $x, $y, $n ]) },
-        qr/Argument 0 of kernel_axpy must be a number for f32, got abc/;
+        qr/Argument 0 of kernel_axpy must be a f32 value, got abc \(not a number\)/;
+    like dies { $kernel->launch(%config, args => [ 2, $x, $y, 2.5 ]) },
+        qr/Argument 3 of kernel_axpy must be a i32 value, got 2.5 \(not an integer\)/;
+    like dies { $kernel->launch(%config, args => [ 2, $x, $y, 3_000_000_000 ]) },
+        qr/Argument 3 of kernel_axpy must be a i32 value, got 3000000000 \(outside -2147483648..2147483647\)/;
     like dies { $kernel->launch(%config, args => [ 2, 'abc', $y, $n ]) },
         qr/Argument 1 of kernel_axpy must be a buffer or a device pointer/;
 };
@@ -87,7 +91,7 @@ subtest 'untyped arguments must say their type' => sub {
         qr/Argument 0 of kernel_axpy has no type: pass a buffer or \[type => value\], or give the kernel a signature/;
     like dies { $axpy->launch(%config, args => [ [ f16 => 1 ] ]) }, qr/Unknown type of argument 0 of kernel_axpy: f16/;
     like dies { $axpy->launch(%config, args => [ [ i32 => [1] ] ]) },
-        qr/Argument 0 of kernel_axpy must be a number for i32/;
+        qr/Argument 0 of kernel_axpy must be a i32 value, got ARRAY\(0x[0-9a-f]+\) \(not a number\)/;
     like dies { $axpy->launch(%config, args => [ ['f32'] ]) }, qr/Argument 0 of kernel_axpy has no type/;
     like dies { $axpy->launch(%config, args => [ {} ]) },      qr/Argument 0 of kernel_axpy has no type/;
     like dies { $axpy->launch(%config, args => {}) },          qr/args must be an array reference/;

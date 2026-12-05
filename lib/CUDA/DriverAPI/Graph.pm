@@ -18,6 +18,9 @@ our $CAPTURE_STREAM;
 # waits for each launch of the graph.
 our $COPIED;
 
+# Releases requested during a capture, run once it has ended.
+our $DEFERRED;
+
 # Created by CUDA::DriverAPI::Stream->capture.
 sub _new ($class, $device, $handles, $key, $token, $keep, $copied) {
     return bless {

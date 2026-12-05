@@ -218,8 +218,9 @@ sub _pack_value ($device, $name, $i, $type, $value) {
         utf8::downgrade($value, true) or Carp::croak("Argument $i of $name must be a byte string");
         return $value;
     }
-    Carp::croak("Argument $i of $name must be a number for $type, got " . ($value // 'undef'))
-        unless defined $value && !ref $value && looks_like_number($value);
+    if (my $problem = CUDA::DriverAPI::Memory::_element_problem($type, $value)) {
+        Carp::croak("Argument $i of $name must be a $type value, got " . ($value // 'undef') . " ($problem)");
+    }
     return pack $FORMAT{$type}, $value;
 }
 
