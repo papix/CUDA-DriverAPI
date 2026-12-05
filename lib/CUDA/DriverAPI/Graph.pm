@@ -52,9 +52,19 @@ sub launch ($self, %args) {
 
 sub release ($self) {
     my $device = delete $self->{device} or return false;
-    $device->_release_resource($self->{key}, $self->{token});
+
+    # The objects the graph kept alive go after the graph, even if destroying
+    # it failed (Device::destroy retries that without them).
+    my $live;
+    try {
+        $live = $device->_release_resource($self->{key}, $self->{token});
+    }
+    catch ($e) {
+        $self->@{qw(keep copied)} = ([], []);
+        die $e;
+    }
     $self->@{qw(keep copied)} = ([], []);
-    return true;
+    return $live;
 }
 
 sub DESTROY ($self) {
@@ -84,16 +94,24 @@ sub _keep (@objects) {
     return;
 }
 
+# Each handle is forgotten once destroyed, so that a retry after a failure
+# (Device::destroy keeps the record) destroys only what is left.
 sub _destroy_handles ($ctx, $handles) {
-    my ($graph, $exec) = @$handles;
-    try {
-        CUDA::DriverAPI::_graph_exec_destroy($ctx, $exec) if $exec;
+    my $error;
+
+    # The exec first: it was instantiated from the graph.
+    for my $step ([ 1, \&CUDA::DriverAPI::_graph_exec_destroy ], [ 0, \&CUDA::DriverAPI::_graph_destroy ]) {
+        my ($i, $destroy) = @$step;
+        next unless $handles->[$i];
+        try {
+            $destroy->($ctx, $handles->[$i]);
+            $handles->[$i] = 0;
+        }
+        catch ($e) {
+            $error //= $e;    # report the first failure
+        }
     }
-    catch ($e) {
-        CUDA::DriverAPI::_graph_destroy($ctx, $graph);
-        die $e;
-    }
-    CUDA::DriverAPI::_graph_destroy($ctx, $graph);
+    die $error if defined $error;
     return;
 }
 
@@ -147,7 +165,8 @@ The L<CUDA::DriverAPI::Device> it belongs to.
 
 =item C<< $graph->release >>
 
-Destroys the graph now. Returns false if already released.
+Destroys the graph now. Returns false if it was already released, including
+by L<CUDA::DriverAPI::Device/destroy>.
 
 =back
 

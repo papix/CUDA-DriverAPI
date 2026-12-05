@@ -23,14 +23,14 @@ minil test --release                       # plus POD, spelling, Perl::Critic, e
 perl -Mblib author/bench-array.pl          # array transfer benchmark
 ```
 
-Tests that need a GPU call `skip_all` when `CUDA::DriverAPI->new` fails, so CI
+Tests that need a GPU call `skip_all` when `CUDA::DriverAPI->device` fails, so CI
 (which has no GPU) only builds the module and runs the rest. Run the full
 suite on a machine with an NVIDIA GPU before sending a change.
 
 ## Lint, formatting and secrets
 
 ```sh
-author/lint.sh         # perltidy, perlcritic, driver ABI, English only, actionlint, gitleaks
+author/lint.sh         # perltidy, perlcritic, driver ABI, test PTX version, English only, actionlint, gitleaks
 author/lint.sh --fix   # reformat Perl files with .perltidyrc first
 ```
 
@@ -60,15 +60,16 @@ surrounding style and `.editorconfig`.
 | `lib/CUDA/DriverAPI.xs` | Driver API and NVRTC calls, array conversion |
 | `lib/CUDA/DriverAPI.pm` | Class methods (`device`, versions) and the main POD |
 | `lib/CUDA/DriverAPI/Device.pm` | Primary context, allocation and code loading, `destroy` |
-| `lib/CUDA/DriverAPI/Memory.pm`, `Buffer.pm`, `HostBuffer.pm` | Shared byte and array access; device memory; pinned host memory |
+| `lib/CUDA/DriverAPI/Memory.pm`, `Buffer.pm`, `HostBuffer.pm` | Shared byte and array access; device memory; page-locked host memory |
 | `lib/CUDA/DriverAPI/Stream.pm`, `Event.pm`, `Graph.pm` | Streams (and `with_stream` in `Device.pm`), events, captured graphs |
 | `lib/CUDA/DriverAPI/Program.pm`, `Kernel.pm` | Loaded code, kernel launches and argument packing |
 | `lib/CUDA/DriverAPI/Error.pm` | Exception objects for driver and NVRTC errors |
 | `lib/CUDA/DriverAPI/Constants.pm` | Attribute and limit names, generated from `cuda.h` by `author/gen-constants.pl` |
 | `builder/MyBuilder.pm` | Finds the CUDA Toolkit and links `libnvrtc` (`libcuda` is loaded at run time) |
 | `t/` | Tests; `t/ptx/*.ptx` are built from the `.cu` next to them |
-| `xt/` | Author tests (Perl::Critic, examples) |
-| `eg/`, `author/` | Examples and benchmarks |
+| `xt/` | Author tests (Perl::Critic, examples, builder, release content) |
+| `eg/` | Examples |
+| `author/` | Lint and check scripts, constant generator, benchmarks |
 
 ## Generated files
 

@@ -60,8 +60,9 @@ CUDA
 
     like dies { $program->global('missing') }, qr/CUDA error at LibraryGetGlobal: CUDA_ERROR_NOT_FOUND/;
 
-    $program->release;
+    ok $program->release;
     like dies { $scale->read }, qr/The program has already been released/, 'a global lives as long as its program';
+    ok !$scale->free, 'freeing a global of released code returns false';
 };
 
 subtest 'templates through name expressions' => sub {

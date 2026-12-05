@@ -306,9 +306,26 @@ subtest 'release and destroy' => sub {
 
     my $scoped  = CUDA::DriverAPI->device;
     my @objects = ($scoped->stream, $scoped->event, $scoped->host_buffer(size => 4));
+    my $program = $scoped->compile(qq{extern "C" __global__ void k() {}\n});
     ok $scoped->destroy, 'destroy releases streams, events and host buffers';
     like dies { $objects[0]->is_done }, qr/The stream has already been released/;
+    ok !$objects[0]->release,    'releasing a stream afterwards returns false';
+    ok !$objects[1]->release,    'and an event';
+    ok !$objects[2]->free,       'and a host buffer';
+    ok !$program->release,       'and a program';
     ok lives { undef @objects }, 'releasing them afterwards is a no-op';
+};
+
+subtest 'host buffer writes are bounded by the copied length' => sub {
+
+    package Growing {
+        use overload '""' => sub ($self, @) { $self->{calls}++ ? 'x' x 64 : 'ab' }, fallback => 1;
+    }
+    my $host = $dev->host_buffer(size => 16);
+    like dies { $host->write(bless {}, 'Growing') }, qr/Transfer of 64 bytes exceeds the allocation of 16 bytes/,
+        'a value that stringifies longer the second time is refused';
+    like dies { $host->write(bless({}, 'Growing'), offset => 8) },
+        qr/Transfer of 64 bytes exceeds the allocation of 8 bytes/, 'counting from the offset';
 };
 
 subtest 'host buffers take PDL ndarrays' => sub {

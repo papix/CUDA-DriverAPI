@@ -116,6 +116,9 @@ subtest 'invalid work during a capture' => sub {
     like dies {
         $stream->capture(sub { $stream->is_done })
     }, qr/Querying a stream is not allowed during a capture/;
+    like dies {
+        $stream->capture(sub { $dev->destroy })
+    }, qr/Destroying the device is not allowed during a capture/;
     my $other = $dev->stream;
     my $event = $dev->event->record($other);
     like dies {
@@ -173,12 +176,14 @@ subtest 'buffers freed during a capture are freed after it' => sub {
     my $victim = $dev->buffer(size => 16);
     my $ptr    = $victim->ptr;
 
+    my $freed;
     my $graph = $stream->capture(
         sub {
-            $victim->free;
+            $freed = $victim->free;
             $add->launch(%all, args => [ $data, $n, 1 ]);
         }
     );
+    ok $freed,                                                            'free during a capture returns true';
     ok !exists $dev->{allocations}{$ptr},                                 'the free ran once the capture had ended';
     ok lives { $graph->launch(stream => $stream); $stream->synchronize }, 'and the capture succeeded';
     is $data->read_array(type => 'i32', dims => [1]), [1];
@@ -188,6 +193,25 @@ subtest 'buffers freed during a capture are freed after it' => sub {
     my $used   = $dev->buffer(size => 4 * $n);
     my $unsafe = $stream->capture(sub { $add->launch(%all, args => [ $used, $n, 1 ]); $used->free });
     like dies { $unsafe->launch(stream => $stream) }, qr/The buffer has already been freed/;
+
+    # A deferred free that fails warns, and destroy retries it.
+    my $scoped = CUDA::DriverAPI->device;
+    my $doomed = $scoped->buffer(size => 16);
+    my $where  = $doomed->ptr;
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    {
+        no warnings 'redefine';
+        my $fail = 1;
+        my $free = \&CUDA::DriverAPI::_free;
+        local *CUDA::DriverAPI::_free = sub (@args) { die "injected\n" if $fail-- > 0; $free->(@args) };
+        ok lives {
+            $scoped->stream->capture(sub { $doomed->free })
+        }, 'the capture still succeeds';
+    }
+    like \@warnings, [qr/\A\t\(in cleanup\) injected\n\z/], 'the failure is reported like DESTROY';
+    ok exists $scoped->{allocations}{$where}, 'the record is kept';
+    ok $scoped->destroy,                      'destroy retries it';
 };
 
 subtest 'release and destroy' => sub {
@@ -203,6 +227,95 @@ subtest 'release and destroy' => sub {
     my $kept   = $scoped->stream->capture(sub { $small->fill(0) });
     ok $scoped->destroy, 'destroy releases graphs';
     like dies { $kept->launch }, qr/The graph has already been released/;
+    ok !$kept->release, 'releasing it afterwards returns false';
+};
+
+subtest 'device objects during a capture' => sub {
+    my $stream = $dev->stream;
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+
+    my $gone = CUDA::DriverAPI->device;
+    ok $gone->destroy;
+    ok lives {
+        $stream->capture(sub { ok !$gone->destroy, 'destroying a destroyed device is still a no-op' })
+    };
+    ok lives {
+        $stream->capture(sub { undef $gone })
+    }, 'and so is dropping it';
+
+    my @destroyed;
+    no warnings 'redefine';
+    my $release = \&CUDA::DriverAPI::_destroy;
+    local *CUDA::DriverAPI::_destroy = sub (@args) {
+        push @destroyed, $CUDA::DriverAPI::Graph::KEEP ? 'during' : 'after';
+        $release->(@args);
+    };
+    ok lives {
+        $stream->capture(
+            sub {
+                my $scoped = CUDA::DriverAPI->device;
+                my $event  = $scoped->event;    # released with it, after the capture
+            }
+        )
+    }, 'another device object can go out of scope';
+    is \@destroyed, ['after'], 'and is destroyed once the capture has ended';
+    like dies {
+        $stream->capture(sub { my $scoped = CUDA::DriverAPI->device; die "inner\n" })
+    }, qr/\Ainner\n\z/, 'also when the code dies';
+    is \@destroyed, [ 'after', 'after' ];
+    is \@warnings, [], 'without warnings';
+
+    {
+        local *CUDA::DriverAPI::_synchronize = sub (@) { die "injected\n" };
+        ok lives {
+            $stream->capture(sub { my $scoped = CUDA::DriverAPI->device })
+        }, 'a failed deferred destroy does not die';
+    }
+    like \@warnings, [qr/\(in cleanup\) injected/], 'but warns like DESTROY';
+    is \@destroyed, [ 'after', 'after', 'after' ], 'and still releases the context';
+    ok lives { $dev->buffer(size => 4)->fill(0)->read }, 'the device is usable afterwards';
+};
+
+subtest 'a failed graph release is retried without destroying a handle twice' => sub {
+    my $scoped = CUDA::DriverAPI->device;
+    my $small  = $scoped->buffer(size => 4);
+    my $graph  = $scoped->stream->capture(sub { $small->fill(0) });
+
+    my (%destroyed, $fail);
+    no warnings 'redefine';
+    my $exec_destroy  = \&CUDA::DriverAPI::_graph_exec_destroy;
+    my $graph_destroy = \&CUDA::DriverAPI::_graph_destroy;
+    local *CUDA::DriverAPI::_graph_exec_destroy = sub ($ctx, $handle) {
+        die "injected\n" if $fail-- > 0;
+        $destroyed{exec}++;
+        $exec_destroy->($ctx, $handle);
+    };
+    local *CUDA::DriverAPI::_graph_destroy =
+        sub ($ctx, $handle) { $destroyed{graph}++; $graph_destroy->($ctx, $handle) };
+
+    $fail = 1;
+    like dies { $graph->release }, qr/\Ainjected\n\z/, 'the failure is reported';
+    is \%destroyed, { graph => 1 }, 'the graph itself was destroyed';
+    is [ $graph->{keep}->@*, $graph->{copied}->@* ], [], 'and the objects it kept alive were let go';
+    $fail = 0;
+    ok lives { $scoped->destroy }, 'destroy retries the release';
+    is \%destroyed, { graph => 1, exec => 1 }, 'each handle is destroyed once';
+
+    my $other      = CUDA::DriverAPI->device;
+    my $tiny       = $other->buffer(size => 4);
+    my $kept       = $other->stream->capture(sub { $tiny->fill(0) });
+    my $fail_graph = 1;
+    local *CUDA::DriverAPI::_graph_destroy = sub ($ctx, $handle) {
+        die "graph failed\n" if $fail_graph-- > 0;
+        $destroyed{graph}++;
+        $graph_destroy->($ctx, $handle);
+    };
+    %destroyed = ();
+    like dies { $kept->release }, qr/\Agraph failed\n\z/, 'a failed graph destroy is reported';
+    is \%destroyed, { exec => 1 }, 'after the exec was destroyed';
+    ok lives { $other->destroy }, 'destroy retries the graph';
+    is \%destroyed, { graph => 1, exec => 1 }, 'each handle is destroyed once';
 };
 
 subtest 'link relocatable code' => sub {

@@ -69,9 +69,9 @@ sub global ($self, $name) {
 
 sub release ($self) {
     my $device = delete $self->{device} or return false;
-    $device->_release_library($self->{key}, $self->{token});
+    my $live   = $device->_release_library($self->{key}, $self->{token});
     $self->@{qw(functions globals)} = ({}, {});
-    return true;
+    return $live;
 }
 
 sub DESTROY ($self) {
@@ -81,9 +81,16 @@ sub DESTROY ($self) {
 
 sub CLONE_SKIP { return 1 }
 
+# Why the code is gone, or undef while it is loaded.
+sub _gone ($self) {
+    my $device = $self->{device};
+    return $device && $device->_owns($self->{key}, $self->{token}) ? undef : "The program has already been released";
+}
+
 sub _device ($self) {
-    my $device = $self->{device} // Carp::croak("The program has already been released");
-    Carp::croak("The program has already been released") unless $device->_owns($self->{key}, $self->{token});
+    my $gone = $self->_gone;
+    Carp::croak($gone) if defined $gone;
+    my $device = $self->{device};
     $device->_context;    # croaks in a forked child
     return $device;
 }
@@ -156,7 +163,8 @@ The L<CUDA::DriverAPI::Device> the code is loaded on.
 =item C<< $program->release >>
 
 Unloads the code now instead of when the object goes out of scope. Its
-kernels can no longer be launched. Returns false if already released.
+kernels can no longer be launched. Returns false if it was already released,
+including by L<CUDA::DriverAPI::Device/destroy>.
 
 =back
 

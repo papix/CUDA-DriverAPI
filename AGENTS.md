@@ -54,9 +54,10 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   calls take nested arrays or ndarrays, nothing loads PDL unless an ndarray or
   `as => 'pdl'` is involved (`t/10_without_pdl.t`), and only PDL's Perl API
   (`get_dataref`/`upd_data`) is used, never its C headers.
-- Until the first CPAN release the public API may still change (the
-  maintainer's decision). papix/PerCUDA depends on it: record breaking changes
-  in `Changes` and migrate PerCUDA alongside them.
+- v0.0.1 is on CPAN; breaking API changes still happen while the major
+  version is 0 (the maintainer's decision), with the version rule below.
+  papix/PerCUDA depends on it: record breaking changes in `Changes` and
+  migrate PerCUDA alongside them.
 - Driver and NVRTC failures die with `CUDA::DriverAPI::Error` objects built by
   `throw_error` in the XS; argument errors are plain `croak` messages. All
   packages of the distribution are in `%Carp::Internal`, so both report the

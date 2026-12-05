@@ -291,14 +291,19 @@ sub _lowered_names ($names) {
 }
 
 sub destroy ($self) {
-    my $ctx = delete $self->{context} or return false;
+    return false unless $self->{context};
 
     # A forked child inherits the objects but not a usable CUDA context:
     # drop them without calling the driver, which belongs to the parent.
     unless ($self->_in_owner_process) {
+        delete $self->{context};
         $self->@{qw(allocations libraries resources owners)} = ({}, {}, {}, {});
         return true;
     }
+
+    # The capturing stream and the context must outlive the capture.
+    CUDA::DriverAPI::Graph::_refuse('Destroying the device');
+    my $ctx = delete $self->{context};
 
     # Release everything even if a step fails (e.g. a sticky kernel error),
     # then report the first failure.
@@ -324,6 +329,17 @@ sub destroy ($self) {
 }
 
 sub DESTROY ($self) {
+
+    # A device object going out of scope during a capture (another object for
+    # the same device: the capturing stream keeps its own alive) is destroyed
+    # once the capture has ended, like the frees. The handles move to a copy,
+    # so that this object is not resurrected.
+    if ($CUDA::DriverAPI::Graph::DEFERRED && $self->{context} && $self->_in_owner_process) {
+        my $copy = bless {%$self}, ref $self;
+        %$self = ();
+        push @$CUDA::DriverAPI::Graph::DEFERRED, sub { $copy->destroy };
+        return;
+    }
     $self->destroy;
     return;
 }
@@ -386,6 +402,12 @@ sub _owns ($self, $handle, $token) {
     return defined $token && ($self->{owners}{$handle} // 0) == $token;
 }
 
+# Why the context is gone, or undef while it is retained (like _context, but
+# without the forked-child check).
+sub _gone ($self) {
+    return defined $self->{context} ? undef : "The device has already been destroyed";
+}
+
 # Called by Buffer and Program when they go away. A no-op once the context or
 # the resource has already been released (e.g. by destroy).
 # Releasing happens in two steps. The owner token goes at once, so the
@@ -394,7 +416,7 @@ sub _owns ($self, $handle, $token) {
 # instead of leaking it. During a capture, where the driver refuses frees, the
 # driver call waits until the capture has ended.
 sub _release_allocation ($self, $ptr, $token) {
-    return unless $self->_owns($ptr, $token);
+    return false unless $self->_owns($ptr, $token);
     delete $self->{owners}{$ptr};
     $self->_release_now_or_later(
         sub {
@@ -403,11 +425,11 @@ sub _release_allocation ($self, $ptr, $token) {
             delete $self->{allocations}{$ptr};
         }
     );
-    return;
+    return true;
 }
 
 sub _release_library ($self, $key, $token) {
-    return unless $self->_owns($key, $token);
+    return false unless $self->_owns($key, $token);
     delete $self->{owners}{$key};
     $self->_release_now_or_later(
         sub {
@@ -417,7 +439,7 @@ sub _release_library ($self, $key, $token) {
             delete $self->{libraries}{$key};
         }
     );
-    return;
+    return true;
 }
 
 sub _own_resource ($self, $key, $destructor, $handle) {
@@ -426,7 +448,7 @@ sub _own_resource ($self, $key, $destructor, $handle) {
 }
 
 sub _release_resource ($self, $key, $token) {
-    return unless $self->_owns($key, $token);
+    return false unless $self->_owns($key, $token);
     delete $self->{owners}{$key};
     $self->_release_now_or_later(
         sub {
@@ -435,7 +457,7 @@ sub _release_resource ($self, $key, $token) {
             delete $self->{resources}{$key};
         }
     );
-    return;
+    return true;
 }
 
 sub _release_now_or_later ($self, $release) {
@@ -533,9 +555,9 @@ Returned by L<CUDA::DriverAPI/device>. It retains the device's primary
 context (shared with the CUDA Runtime API and with every other object for the
 same device) and allocates memory and loads code on it.
 
-Buffers and programs keep their device object alive. The context is released
-when the device object and everything created from it have gone out of scope,
-or by C<destroy>.
+Every object created from it (buffers, programs, streams, events) keeps its
+device object alive. The context is released when the device object and
+everything created from it have gone out of scope, or by C<destroy>.
 
 =head1 METHODS
 
@@ -678,8 +700,8 @@ L<CUDA::DriverAPI::Program>.
 
 C<name> is the file name shown in compiler messages (default: C<kernel.cu>).
 C<options> is an array reference of NVRTC options such as C<-std=c++20>.
-Unless it contains C<--gpu-architecture>, the code is compiled for the
-device's own architecture (a cubin), or for the newest older virtual
+Unless it contains C<--gpu-architecture> (or C<-arch>), the code is compiled
+for the device's own architecture (a cubin), or for the newest older virtual
 architecture NVRTC knows (PTX, compiled by the driver). The headers of the
 CUDA Toolkit the module was built with (e.g. C<cuda_fp16.h>,
 C<< cuda/std/... >>) are found without options; directories given with C<-I>
@@ -743,7 +765,9 @@ raised by a kernel.
 Waits for pending work, frees all memory, streams, events and code of this
 object, and releases the primary context. Objects created from it can no
 longer be used. Called automatically when the object and everything created
-from it have gone out of scope. Returns false if already destroyed.
+from it have gone out of scope. Returns false if already destroyed. Croaks
+during a L<CUDA::DriverAPI::Stream/capture>; a device object going out of
+scope during one is destroyed once the capture has ended.
 
 =back
 

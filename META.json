@@ -1,5 +1,5 @@
 {
-   "abstract" : "CUDA bindings for Perl using CUDA Driver API",
+   "abstract" : "Run CUDA kernels from Perl with the CUDA Driver API and NVRTC",
    "author" : [
       "papix <mail@papix.net>"
    ],

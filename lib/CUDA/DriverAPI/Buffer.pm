@@ -118,10 +118,11 @@ sub copy_to ($self, $dst, %args) {
 }
 
 sub free ($self) {
+    my $live   = !defined $self->_gone;
     my $device = delete $self->{device} or return false;
     delete @$self{qw(parent program)};
     $device->_release_allocation($self->{ptr}, $self->{token}) if defined $self->{token};
-    return true;
+    return $live;
 }
 
 sub DESTROY ($self) {
@@ -131,21 +132,26 @@ sub DESTROY ($self) {
 
 sub CLONE_SKIP { return 1 }
 
-# The device, as long as this buffer's memory is still alive: an owned
-# allocation is gone after free and after $device->destroy; a view is alive
-# as long as its parent.
-sub _device ($self) {
-    my $device = $self->{device} // Carp::croak("The buffer has already been freed");
+# Why the memory is gone, or undef while it is alive: an owned allocation is
+# gone after free and after $device->destroy, a view lives as long as its
+# parent, a global variable as long as its code, and a wrapped buffer as long
+# as its device. free and _device both decide with this.
+sub _gone ($self) {
+    my $device = $self->{device} // return "The buffer has already been freed";
     if (defined $self->{token}) {
-        Carp::croak("The buffer has already been freed") unless $device->_owns($self->{ptr}, $self->{token});
+        return $device->_owns($self->{ptr}, $self->{token}) ? undef : "The buffer has already been freed";
     }
-    elsif ($self->{parent}) {
-        $self->{parent}->_device;
-    }
-    elsif ($self->{program}) {
-        $self->{program}->_device;    # a global variable lives as long as its code
-    }
-    $device->_context;    # croaks after destroy and in a forked child
+    return $self->{parent}->_gone  if $self->{parent};
+    return $self->{program}->_gone if $self->{program};
+    return $device->_gone;
+}
+
+# The device, as long as this buffer's memory is still alive.
+sub _device ($self) {
+    my $gone = $self->_gone;
+    Carp::croak($gone) if defined $gone;
+    my $device = $self->{device};
+    $device->_context;    # croaks in a forked child
     return $device;
 }
 
@@ -210,7 +216,7 @@ __END__
 
 =head1 NAME
 
-CUDA::DriverAPI::Buffer - Device memory freed automatically
+CUDA::DriverAPI::Buffer - A block of device memory, usable as a kernel argument
 
 =head1 SYNOPSIS
 
@@ -222,13 +228,16 @@ CUDA::DriverAPI::Buffer - Device memory freed automatically
 
 =head1 DESCRIPTION
 
-A block of device memory allocated by L<CUDA::DriverAPI::Device/buffer>. It
-is freed when the object goes out of scope, and can be passed directly as a
-kernel argument (see L<CUDA::DriverAPI::Kernel>).
+A block of device memory allocated by L<CUDA::DriverAPI::Device/buffer> (or
+L<CUDA::DriverAPI::Device/managed_buffer>). It is freed when the object goes
+out of scope, and can be passed directly as a kernel argument (see
+L<CUDA::DriverAPI::Kernel>).
 
-Views made by C<slice> and buffers made by
+Views made by C<slice>, global variables returned by
+L<CUDA::DriverAPI::Program/global> and buffers made by
 L<CUDA::DriverAPI::Device/wrap_buffer> do not own their memory: a view keeps
-its parent buffer alive, and a wrapped buffer is never freed by this module.
+its parent buffer alive, a global variable keeps its program loaded, and a
+wrapped buffer is never freed by this module.
 
 =head1 METHODS
 
@@ -262,7 +271,7 @@ Returns the buffer.
 Returns C<$size> bytes copied from the buffer, starting C<$offset> bytes in.
 By default it reads everything from C<$offset> (default: 0) to the end.
 
-=item C<< $buffer->write_array($array_ref, type => $type, rank => $rank) >>
+=item C<< $buffer->write_array($array_ref, type => $type, rank => $rank, stream => $stream) >>
 
 Converts a rectangular nested array of depth C<$rank> (1 to 3, default 1) to
 elements of C<$type> in row-major order and copies them to the start of the
@@ -274,7 +283,7 @@ C<u64>, C<f32> and C<f64>. C<undef> elements count as 0. It croaks, naming the
 index, on a row whose length differs from the first row's, on a row that is
 not an array reference, and on a leaf that is a reference.
 
-=item C<< $buffer->write_array($ndarray, type => $type, rank => $rank) >>
+=item C<< $buffer->write_array($ndarray, type => $type, rank => $rank, stream => $stream) >>
 
 The same with a L<PDL> ndarray instead of a nested array. Its data is copied
 as is, without per-element conversion. C<type> defaults to the ndarray's own
@@ -310,15 +319,18 @@ kernels and reads.
 
 Sets every element of C<$type> (C<i8> to C<f64>, as for C<write_array>) to
 C<$value>, e.g. C<< $buffer->fill(1.0, type => 'f32') >>. The buffer size must
-be a whole number of elements. An 8-byte value works only if its two halves
-are equal, such as 0.
+be a whole number of elements. An 8-byte value works only if its two halves are
+equal, such as 0; it is then set 4 bytes at a time. The buffer's address must
+be a multiple of the bytes set at a time (the element size, or 4 for an 8-byte
+value), which matters for slices.
 
 =item C<< $buffer->copy_from($source, size => $bytes, stream => $stream) >>
 
 Copies C<$bytes> (default: the size of C<$source>) from the start of
 C<$source>, a buffer or a L<CUDA::DriverAPI::HostBuffer>, to the start of this
 buffer. Returns the buffer. The copy is asynchronous: it is queued like a
-kernel launch.
+kernel launch. Both buffers must belong to the same device, and the source
+and target ranges must not overlap (e.g. two slices of one buffer).
 
 =item C<< $buffer->copy_to($target, size => $bytes, stream => $stream) >>
 
@@ -327,9 +339,13 @@ is asynchronous too; reading the host buffer waits for the copy.
 
 =item C<< $buffer->free >>
 
-Frees the memory now instead of when the object goes out of scope. For a view
-or a wrapped buffer it only detaches the object. Returns false if already
-freed.
+Frees the memory now instead of when the object goes out of scope. For a view,
+a global variable or a wrapped buffer it only detaches the object. Returns
+true if this call freed or detached it, and false if the memory was already
+gone: freed before, through its parent buffer or program, or by
+L<CUDA::DriverAPI::Device/destroy>. During a L<CUDA::DriverAPI::Stream/capture>
+the object becomes unusable at once and the memory is freed once the capture
+has ended.
 
 =back
 

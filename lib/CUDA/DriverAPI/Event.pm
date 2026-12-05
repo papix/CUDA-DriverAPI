@@ -44,8 +44,7 @@ sub elapsed_since ($self, $start) {
 
 sub release ($self) {
     my $device = delete $self->{device} or return false;
-    $device->_release_resource($self->{key}, $self->{token});
-    return true;
+    return $device->_release_resource($self->{key}, $self->{token});
 }
 
 sub DESTROY ($self) {
@@ -126,7 +125,8 @@ The L<CUDA::DriverAPI::Device> it belongs to.
 
 =item C<< $event->release >>
 
-Destroys the event now. Returns false if already released.
+Destroys the event now. Returns false if it was already released, including
+by L<CUDA::DriverAPI::Device/destroy>.
 
 =back
 

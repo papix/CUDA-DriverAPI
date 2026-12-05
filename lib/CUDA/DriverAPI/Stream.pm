@@ -76,8 +76,10 @@ sub capture ($self, $code) {
     undef $CUDA::DriverAPI::Graph::DEFERRED;
     for my $release (splice @deferred) {
 
-        # A failed free keeps its record, and destroy retries it.
-        try { $release->() } catch ($ignored) {
+        # A failed free keeps its record, and destroy retries it. Report it
+        # like a failure in DESTROY, without hiding the capture's result.
+        try { $release->() } catch ($e) {
+            warn "\t(in cleanup) $e";
         }
     }
     if (defined $error) {
@@ -112,8 +114,7 @@ sub _destroy_quietly ($ctx, $graph) {
 
 sub release ($self) {
     my $device = delete $self->{device} or return false;
-    $device->_release_resource($self->{key}, $self->{token});
-    return true;
+    return $device->_release_resource($self->{key}, $self->{token});
 }
 
 sub DESTROY ($self) {
@@ -213,13 +214,15 @@ capture.
 
 Inside the code, use buffers, host buffers and kernels created (and looked
 up) beforehand.
-Allocating, synchronizing, copying from or to Perl data, queuing work on
-another stream, launching a graph and starting another capture are not
-allowed (they croak); use C<copy_from> and C<copy_to> with a
+These croak: allocating, synchronizing, querying a stream or event
+(C<is_done>), copying from or to Perl data, accessing a host buffer that a
+copy still uses, looking up a kernel or global variable for the first time,
+queuing work on another stream, launching a graph, starting another capture
+and destroying the device. Use C<copy_from> and C<copy_to> with a
 L<CUDA::DriverAPI::HostBuffer> for data. Memory, code, streams and events
-released during the capture (explicitly or by going out of scope) are freed
-once it has ended. If the code dies, the capture is discarded and the error
-rethrown.
+released during the capture (explicitly or by going out of scope) become
+unusable at once, and are freed once it has ended. If the code dies, the
+capture is discarded and the error rethrown.
 
 =item C<< $stream->priority >>
 
@@ -234,7 +237,7 @@ The L<CUDA::DriverAPI::Device> it belongs to.
 =item C<< $stream->release >>
 
 Destroys the stream now; work already queued still completes. Returns false
-if already released.
+if it was already released, including by L<CUDA::DriverAPI::Device/destroy>.
 
 =back
 
