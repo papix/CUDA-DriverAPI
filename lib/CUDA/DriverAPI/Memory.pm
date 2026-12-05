@@ -2,6 +2,7 @@ package CUDA::DriverAPI::Memory;
 use v5.40;
 use Carp         ();
 use Scalar::Util ();
+use overload     ();
 
 our $VERSION = "v0.0.1";
 
@@ -30,25 +31,21 @@ our %ELEMENT_FORMAT = (
 );
 #>>>
 
-# The ranges of the integer types up to 32 bits; pack() would silently wrap
-# values outside them. 64-bit types are only checked to be integers of the
-# right sign, since Perl numbers cannot hold all of their values exactly.
-#<<< keep the pairs aligned
-my %INTEGER_RANGE = (
-    i8  => [ -128, 127 ],                 u8  => [ 0, 255 ],
-    i16 => [ -32768, 32767 ],             u16 => [ 0, 65535 ],
-    i32 => [ -2147483648, 2147483647 ],   u32 => [ 0, 4294967295 ],
-);
-#>>>
-
-# Why $value cannot be stored as $type, or undef if it can.
+# Why $value cannot be stored as $type, or undef if it can: numbers only, and
+# for integer types integral values in the type's range (pack() would wrap
+# them silently). The XS makes the same check for write_array.
 sub _element_problem ($type, $value) {
-    return 'not a number' unless defined $value && !ref $value && Scalar::Util::looks_like_number($value);
-    return if $type eq 'f32' || $type eq 'f64';
-    return 'not an integer' unless $value =~ /\A\s*[-+]?[0-9]+\s*\z/ || ($value == int($value) && $value - $value == 0);
-    return 'negative' if $type =~ /\Au/ && $value < 0;
-    my $range = $INTEGER_RANGE{$type} or return;
-    return "outside $range->[0]..$range->[1]" if $value < $range->[0] || $value > $range->[1];
+    return CUDA::DriverAPI::_element_problem($type, $value);
+}
+
+# Byte data for write and buffer(data =>): a reference would be written as
+# its address ("ARRAY(0x...)"), so only strings and objects that overload
+# stringification are taken.
+sub _check_bytes ($data) {
+    return unless ref $data;
+    Carp::croak("Byte data must be a string, not an ndarray; use write_array for ndarrays") if _is_pdl($data);
+    Carp::croak("Byte data must be a string, not a reference (" . ref($data) . ")")
+        unless Scalar::Util::blessed($data) && overload::Method($data, '""');
     return;
 }
 
@@ -78,6 +75,7 @@ sub size ($self) { return $self->{size} }
 
 sub write ($self, $data, %args) {
     _check_keys(\%args, qw(offset stream));
+    _check_bytes($data);
     $self->_check_stream($args{stream});
     my $offset = $args{offset} // 0;
     $self->_check_range($offset, CUDA::DriverAPI::_byte_length($data));

@@ -264,7 +264,9 @@ everywhere a buffer does, including as a kernel argument.
 =item C<< $buffer->write($bytes, offset => $offset, stream => $stream) >>
 
 Copies C<$bytes> to the buffer, starting C<$offset> bytes in (default: 0).
-Returns the buffer.
+Returns the buffer. C<$bytes> is a byte string, or an object that overloads
+stringification; other references croak (use C<write_array> for arrays and
+ndarrays).
 
 =item C<< $buffer->read(offset => $offset, size => $size, stream => $stream) >>
 
@@ -279,9 +281,13 @@ buffer. The conversion runs in C, without building an intermediate string in
 Perl. Returns the dimensions as an array reference, e.g. C<[ 1024, 1024 ]>.
 
 C<$type> is one of C<i8>, C<u8>, C<i16>, C<u16>, C<i32>, C<u32>, C<i64>,
-C<u64>, C<f32> and C<f64>. C<undef> elements count as 0. It croaks, naming the
-index, on a row whose length differs from the first row's, on a row that is
-not an array reference, and on a leaf that is a reference.
+C<u64>, C<f32> and C<f64>. Every element must be a number that fits
+C<$type>: integer types take only integral values in their range (the full
+range of C<i64> and C<u64> included), and numbers beyond the range of C<f32>
+become infinite. C<undef> elements count as 0. It croaks, naming the index,
+on an element that does not fit (e.g. C<Invalid i8 element [1][2]: 300
+(outside -128..127)>), on a row whose length differs from the first row's, on
+a row that is not an array reference, and on a leaf that is a reference.
 
 =item C<< $buffer->write_array($ndarray, type => $type, rank => $rank, stream => $stream) >>
 
