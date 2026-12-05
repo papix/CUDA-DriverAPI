@@ -2,6 +2,18 @@ Revision history for Perl extension CUDA-DriverAPI
 
 {{$NEXT}}
 
+    - BREAKING (release as v0.1.0): element values are checked the same way
+      everywhere. write_array croaks, naming the index, on an element that
+      does not fit an integer type (out of range, not integral, not a
+      number); it used to wrap, truncate and store 0 silently (with a
+      warning for text). f32 and f64 are unchanged.
+      fill and kernel arguments now also check the range of i64 and u64
+      (and ptr arguments), which they only checked for sign before.
+    - BREAKING: write and buffer/host_buffer/managed_buffer(data =>) croak
+      on a reference unless it is an object that overloads stringification;
+      they used to write its address ("ARRAY(0x...)"). For an ndarray the
+      error points to write_array.
+
 v0.0.2 2026-12-24T06:20:41Z
 
     - Fix a heap overflow in HostBuffer->write (and host_buffer(data =>)):
