@@ -66,6 +66,13 @@ subtest 'objects are not cloned into ithreads' => sub {
     is $buffer->read, 'x' x 16, 'the parent still owns its allocation';
 };
 
+subtest 'argument errors from C are reported at the caller' => sub {
+    my $buffer = CUDA::DriverAPI->device->buffer(size => 16);
+    my $file   = __FILE__;
+    like dies { $buffer->write_array([ [ 1, 2 ], [ 3, 4 ] ], type => 'f32', rank => 1) },
+        qr/is a reference, not a number at \Q$file\E line \d+\.\n\z/;
+};
+
 is \@warnings, [], 'no warnings, including from DESTROY';
 
 done_testing;

@@ -46,7 +46,12 @@ sub capture ($self, $code) {
     my $device = $self->_device;
     my $ctx    = $device->_context;
     Carp::croak("A capture is already running; captures cannot nest") if $CUDA::DriverAPI::Graph::KEEP;
-    my (%keep, %copied);
+    my (%keep, %copied, @deferred);
+
+    # Objects released until the capture has ended (including those going out
+    # of scope with the code) are freed afterwards: the driver refuses frees
+    # during a capture.
+    local $CUDA::DriverAPI::Graph::DEFERRED = \@deferred;
 
     CUDA::DriverAPI::_stream_begin_capture($ctx, $self->{handle});
     my $error;
@@ -68,8 +73,15 @@ sub capture ($self, $code) {
     catch ($e) {
         $error //= $e;
     }
+    undef $CUDA::DriverAPI::Graph::DEFERRED;
+    for my $release (splice @deferred) {
+
+        # A failed free keeps its record, and destroy retries it.
+        try { $release->() } catch ($ignored) {
+        }
+    }
     if (defined $error) {
-        CUDA::DriverAPI::_graph_destroy($ctx, $graph) if $graph;
+        _destroy_quietly($ctx, $graph);
         die $error;
     }
 
@@ -78,7 +90,7 @@ sub capture ($self, $code) {
         $exec = CUDA::DriverAPI::_graph_instantiate($ctx, $graph);
     }
     catch ($e) {
-        CUDA::DriverAPI::_graph_destroy($ctx, $graph);
+        _destroy_quietly($ctx, $graph);
         die $e;
     }
     my $handles = [ $graph, $exec ];
@@ -89,6 +101,13 @@ sub capture ($self, $code) {
         [ values %keep ],
         [ values %copied ]
     );
+}
+
+# Destroys the graph of a failed capture without hiding the original error.
+sub _destroy_quietly ($ctx, $graph) {
+    return unless $graph;
+    eval { CUDA::DriverAPI::_graph_destroy($ctx, $graph); 1 } or undef;    # the original error matters
+    return;
 }
 
 sub release ($self) {
@@ -194,11 +213,13 @@ capture.
 
 Inside the code, use buffers, host buffers and kernels created (and looked
 up) beforehand.
-Allocating, freeing, synchronizing, copying from or to Perl data, queuing
-work on another stream, launching a graph and starting another capture are
-not allowed (they croak); use C<copy_from> and C<copy_to> with a
-L<CUDA::DriverAPI::HostBuffer> for data. If the code dies, the capture is
-discarded and the error rethrown.
+Allocating, synchronizing, copying from or to Perl data, queuing work on
+another stream, launching a graph and starting another capture are not
+allowed (they croak); use C<copy_from> and C<copy_to> with a
+L<CUDA::DriverAPI::HostBuffer> for data. Memory, code, streams and events
+released during the capture (explicitly or by going out of scope) are freed
+once it has ended. If the code dies, the capture is discarded and the error
+rethrown.
 
 =item C<< $stream->priority >>
 

@@ -33,9 +33,8 @@ sub fill ($self, $value = 0, %args) {
         Carp::croak("Invalid byte: " . ($value // 'undef'))
             unless defined $value && $value =~ /\A[0-9]+\z/ && $value <= 255;
         my $device = $self->_device;
-        CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, $value, $self->{size},
-            $device->_queue($args{stream}, $self))
-            if $self->{size};
+        my $stream = $device->_queue($args{stream}, $self);
+        CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, $value, $self->{size}, $stream) if $self->{size};
         return $self;
     }
 
@@ -120,8 +119,8 @@ sub copy_to ($self, $dst, %args) {
 
 sub free ($self) {
     my $device = delete $self->{device} or return false;
-    $device->_release_allocation($self->{ptr}, $self->{token}) if defined $self->{token};
     delete @$self{qw(parent program)};
+    $device->_release_allocation($self->{ptr}, $self->{token}) if defined $self->{token};
     return true;
 }
 

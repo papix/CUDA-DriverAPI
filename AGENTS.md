@@ -74,3 +74,9 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   `v0.0.1` numifies to `0.000001`, so the two forms do not compare as they
   read. While the major version is 0 the API may change; bump the minor
   version for a breaking change.
+- Releasing a handle drops its owner token at once but its record
+  (`allocations`, `libraries`, `resources`) only after the driver call
+  succeeded, so `destroy` retries a failed free; during a capture the call is
+  deferred (`Device::_release_now_or_later`, `$Graph::DEFERRED`). XS argument
+  errors are plain `croak`s: call such XS through `Memory::_at_caller` so they
+  name the caller's line.

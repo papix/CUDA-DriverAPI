@@ -1,6 +1,7 @@
 package CUDA::DriverAPI::Device;
 use v5.40;
-use Carp ();
+use Carp                    ();
+use CUDA::DriverAPI::Memory ();
 
 our $VERSION = "v0.0.1";
 
@@ -360,11 +361,9 @@ sub _initialize ($buffer, $data) {
     die $error;
 }
 
+# One helper for unknown named arguments, shared with the buffers.
 sub _check_keys ($args, @known) {
-    my %known   = map       { $_ => 1 } @known;
-    my @unknown = sort grep { !$known{$_} } keys %$args;
-    Carp::croak("Unknown argument: @unknown") if @unknown;
-    return;
+    return CUDA::DriverAPI::Memory::_check_keys($args, @known);
 }
 
 # A non-negative integer without leading zeros. Large values stay strings, so
@@ -389,19 +388,35 @@ sub _owns ($self, $handle, $token) {
 
 # Called by Buffer and Program when they go away. A no-op once the context or
 # the resource has already been released (e.g. by destroy).
+# Releasing happens in two steps. The owner token goes at once, so the
+# released object can no longer use the handle. The handle's record goes only
+# once the driver call succeeded, so that destroy can retry it after an error
+# instead of leaking it. During a capture, where the driver refuses frees, the
+# driver call waits until the capture has ended.
 sub _release_allocation ($self, $ptr, $token) {
     return unless $self->_owns($ptr, $token);
     delete $self->{owners}{$ptr};
-    my $size = delete $self->{allocations}{$ptr};
-    CUDA::DriverAPI::_free($self->{context}, $ptr) if defined $size && $self->{context} && $self->_in_owner_process;
+    $self->_release_now_or_later(
+        sub {
+            return unless exists $self->{allocations}{$ptr};
+            CUDA::DriverAPI::_free($self->{context}, $ptr) if $self->{context} && $self->_in_owner_process;
+            delete $self->{allocations}{$ptr};
+        }
+    );
     return;
 }
 
 sub _release_library ($self, $key, $token) {
     return unless $self->_owns($key, $token);
     delete $self->{owners}{$key};
-    my $library = delete $self->{libraries}{$key} // return;
-    CUDA::DriverAPI::_unload_library($self->{context}, $library) if $self->{context} && $self->_in_owner_process;
+    $self->_release_now_or_later(
+        sub {
+            my $library = $self->{libraries}{$key} // return;
+            CUDA::DriverAPI::_unload_library($self->{context}, $library)
+                if $self->{context} && $self->_in_owner_process;
+            delete $self->{libraries}{$key};
+        }
+    );
     return;
 }
 
@@ -413,8 +428,22 @@ sub _own_resource ($self, $key, $destructor, $handle) {
 sub _release_resource ($self, $key, $token) {
     return unless $self->_owns($key, $token);
     delete $self->{owners}{$key};
-    my $resource = delete $self->{resources}{$key} // return;
-    $resource->[0]->($self->{context}, $resource->[1]) if $self->{context} && $self->_in_owner_process;
+    $self->_release_now_or_later(
+        sub {
+            my $resource = $self->{resources}{$key} // return;
+            $resource->[0]->($self->{context}, $resource->[1]) if $self->{context} && $self->_in_owner_process;
+            delete $self->{resources}{$key};
+        }
+    );
+    return;
+}
+
+sub _release_now_or_later ($self, $release) {
+    if ($CUDA::DriverAPI::Graph::DEFERRED) {
+        push @$CUDA::DriverAPI::Graph::DEFERRED, $release;
+        return;
+    }
+    $release->();
     return;
 }
 

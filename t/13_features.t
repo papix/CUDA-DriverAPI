@@ -188,6 +188,11 @@ subtest 'typed fill' => sub {
         qr/Filling u64 values sets 4 bytes at a time, so the buffer must start at a multiple of 4/, 'an 8-byte zero';
     like dies { $buffer->fill(undef) }, qr/Invalid byte: undef/;
     is $dev->buffer(size => 0)->fill(1, type => 'f32')->size, 0, 'empty buffers';
+    like dies { $buffer->fill(300, type => 'u8') },  qr/Invalid u8 value: 300 \(outside 0\.\.255\)/;
+    like dies { $buffer->fill(1.5, type => 'i32') }, qr/Invalid i32 value: 1\.5 \(not an integer\)/;
+    like dies { $buffer->fill(-1,  type => 'u64') }, qr/Invalid u64 value: -1 \(negative\)/;
+    like dies { $dev->buffer(size => 0)->fill(0, stream => 'x') }, qr/stream must be a CUDA::DriverAPI::Stream/,
+        'an empty fill still checks its stream';
 };
 
 done_testing;
