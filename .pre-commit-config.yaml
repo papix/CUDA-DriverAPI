@@ -9,6 +9,10 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+      - id: english-only
+        name: English only (no Japanese text in staged files)
+        entry: perl author/check-english.pl
+        language: system
       - id: perltidy
         name: perltidy --assert-tidy
         entry: sh -c 'for f; do perltidy --profile=.perltidyrc --assert-tidy --standard-error-output --standard-output "$f" >/dev/null || exit 1; done' --

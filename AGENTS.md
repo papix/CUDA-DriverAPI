@@ -13,7 +13,8 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
 ## Decisions and pitfalls
 
 - English only (the maintainer's decision): code, docs, commit messages, pull
-  requests and issues. `author/lint.sh` flags Japanese text in files.
+  requests and issues. `author/check-english.pl` (pre-commit hook, `lint.sh`,
+  `xt/release-content.t`) flags Japanese text in files and commit messages.
 - No experimental Perl features (the maintainer's decision); stable `use v5.40`
   features only.
 - `Build.PL`, `META.json`, `README.md` are generated: edit `cpanfile`,

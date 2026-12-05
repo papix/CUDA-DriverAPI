@@ -30,7 +30,7 @@ suite on a machine with an NVIDIA GPU before sending a change.
 ## Lint, formatting and secrets
 
 ```sh
-author/lint.sh         # perltidy, perlcritic, actionlint, gitleaks (tree and history)
+author/lint.sh         # perltidy, perlcritic, driver ABI, English only, actionlint, gitleaks
 author/lint.sh --fix   # reformat Perl files with .perltidyrc first
 ```
 
@@ -38,11 +38,17 @@ It needs `perltidy` and `perlcritic` (develop dependencies), plus
 [gitleaks](https://github.com/gitleaks/gitleaks) and
 [actionlint](https://github.com/rhysd/actionlint). CI runs the same script.
 
-`.pre-commit-config.yaml` checks staged changes for secrets and formatting on
-every commit; enable it with `prek install` (or `pre-commit install`). Never
+`.pre-commit-config.yaml` checks staged changes for secrets, Japanese text and
+formatting on every commit; enable it with `prek install` (or `pre-commit install`). Never
 commit tokens, passwords, keys or `.env` files; `.gitignore` excludes the
 usual names, and gitleaks catches the rest. A false positive goes into
 `.gitleaksignore`, not around the hook.
+
+`author/check-english.pl` finds Japanese text in files and (with `--commits`)
+commit messages; `author/lint.sh` runs both. `xt/release-content.t`, run by
+`minil test --release` and `minil release` in the build directory, checks what
+would be uploaded: only the usual files, no credentials or agent instructions,
+no Japanese text, and no secrets (gitleaks, when installed).
 
 C and XS are not auto-formatted (clang-format cannot parse XS); follow the
 surrounding style and `.editorconfig`.
