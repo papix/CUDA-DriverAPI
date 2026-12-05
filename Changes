@@ -9,7 +9,10 @@ Revision history for Perl extension CUDA-DriverAPI
       now croaks there, and a device object going out of scope inside a
       capture is destroyed once the capture has ended
     - A graph whose release failed is released again by Device->destroy
-      without destroying a handle twice
+      without destroying a handle twice, and lets go of the buffers it kept
+      alive at once
+    - A free deferred past a capture that fails warns like DESTROY instead
+      of failing silently (Device->destroy still retries it)
     - free and release return false whenever the object was already
       unusable, as documented: also after Device->destroy and for a slice or
       global variable whose memory is gone (they returned true)

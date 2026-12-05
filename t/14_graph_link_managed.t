@@ -193,6 +193,25 @@ subtest 'buffers freed during a capture are freed after it' => sub {
     my $used   = $dev->buffer(size => 4 * $n);
     my $unsafe = $stream->capture(sub { $add->launch(%all, args => [ $used, $n, 1 ]); $used->free });
     like dies { $unsafe->launch(stream => $stream) }, qr/The buffer has already been freed/;
+
+    # A deferred free that fails warns, and destroy retries it.
+    my $scoped = CUDA::DriverAPI->device;
+    my $doomed = $scoped->buffer(size => 16);
+    my $where  = $doomed->ptr;
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    {
+        no warnings 'redefine';
+        my $fail = 1;
+        my $free = \&CUDA::DriverAPI::_free;
+        local *CUDA::DriverAPI::_free = sub (@args) { die "injected\n" if $fail-- > 0; $free->(@args) };
+        ok lives {
+            $scoped->stream->capture(sub { $doomed->free })
+        }, 'the capture still succeeds';
+    }
+    like \@warnings, [qr/\A\t\(in cleanup\) injected\n\z/], 'the failure is reported like DESTROY';
+    ok exists $scoped->{allocations}{$where}, 'the record is kept';
+    ok $scoped->destroy,                      'destroy retries it';
 };
 
 subtest 'release and destroy' => sub {
@@ -278,6 +297,7 @@ subtest 'a failed graph release is retried without destroying a handle twice' =>
     $fail = 1;
     like dies { $graph->release }, qr/\Ainjected\n\z/, 'the failure is reported';
     is \%destroyed, { graph => 1 }, 'the graph itself was destroyed';
+    is [ $graph->{keep}->@*, $graph->{copied}->@* ], [], 'and the objects it kept alive were let go';
     $fail = 0;
     ok lives { $scoped->destroy }, 'destroy retries the release';
     is \%destroyed, { graph => 1, exec => 1 }, 'each handle is destroyed once';

@@ -74,11 +74,6 @@ sub release ($self) {
     return $live;
 }
 
-sub _is_live ($self) {
-    my $device = $self->{device} // return false;
-    return $device->_owns($self->{key}, $self->{token});
-}
-
 sub DESTROY ($self) {
     $self->release;
     return;
@@ -86,9 +81,16 @@ sub DESTROY ($self) {
 
 sub CLONE_SKIP { return 1 }
 
+# Why the code is gone, or undef while it is loaded.
+sub _gone ($self) {
+    my $device = $self->{device};
+    return $device && $device->_owns($self->{key}, $self->{token}) ? undef : "The program has already been released";
+}
+
 sub _device ($self) {
-    my $device = $self->{device} // Carp::croak("The program has already been released");
-    Carp::croak("The program has already been released") unless $device->_owns($self->{key}, $self->{token});
+    my $gone = $self->_gone;
+    Carp::croak($gone) if defined $gone;
+    my $device = $self->{device};
     $device->_context;    # croaks in a forked child
     return $device;
 }

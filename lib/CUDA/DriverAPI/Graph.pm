@@ -52,7 +52,17 @@ sub launch ($self, %args) {
 
 sub release ($self) {
     my $device = delete $self->{device} or return false;
-    my $live   = $device->_release_resource($self->{key}, $self->{token});
+
+    # The objects the graph kept alive go after the graph, even if destroying
+    # it failed (Device::destroy retries that without them).
+    my $live;
+    try {
+        $live = $device->_release_resource($self->{key}, $self->{token});
+    }
+    catch ($e) {
+        $self->@{qw(keep copied)} = ([], []);
+        die $e;
+    }
     $self->@{qw(keep copied)} = ([], []);
     return $live;
 }

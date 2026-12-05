@@ -76,8 +76,10 @@ sub capture ($self, $code) {
     undef $CUDA::DriverAPI::Graph::DEFERRED;
     for my $release (splice @deferred) {
 
-        # A failed free keeps its record, and destroy retries it.
-        try { $release->() } catch ($ignored) {
+        # A failed free keeps its record, and destroy retries it. Report it
+        # like a failure in DESTROY, without hiding the capture's result.
+        try { $release->() } catch ($e) {
+            warn "\t(in cleanup) $e";
         }
     }
     if (defined $error) {

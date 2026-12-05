@@ -337,11 +337,7 @@ sub DESTROY ($self) {
     if ($CUDA::DriverAPI::Graph::DEFERRED && $self->{context} && $self->_in_owner_process) {
         my $copy = bless {%$self}, ref $self;
         %$self = ();
-        push @$CUDA::DriverAPI::Graph::DEFERRED, sub {
-            try { $copy->destroy } catch ($e) {
-                warn "\t(in cleanup) $e"
-            }
-        };
+        push @$CUDA::DriverAPI::Graph::DEFERRED, sub { $copy->destroy };
         return;
     }
     $self->destroy;
@@ -406,9 +402,10 @@ sub _owns ($self, $handle, $token) {
     return defined $token && ($self->{owners}{$handle} // 0) == $token;
 }
 
-# Whether the context is still retained (not destroyed).
-sub _is_live ($self) {
-    return defined $self->{context};
+# Why the context is gone, or undef while it is retained (like _context, but
+# without the forked-child check).
+sub _gone ($self) {
+    return defined $self->{context} ? undef : "The device has already been destroyed";
 }
 
 # Called by Buffer and Program when they go away. A no-op once the context or

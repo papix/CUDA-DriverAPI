@@ -118,7 +118,7 @@ sub copy_to ($self, $dst, %args) {
 }
 
 sub free ($self) {
-    my $live   = $self->_is_live;
+    my $live   = !defined $self->_gone;
     my $device = delete $self->{device} or return false;
     delete @$self{qw(parent program)};
     $device->_release_allocation($self->{ptr}, $self->{token}) if defined $self->{token};
@@ -132,31 +132,27 @@ sub DESTROY ($self) {
 
 sub CLONE_SKIP { return 1 }
 
-# The device, as long as this buffer's memory is still alive: an owned
-# allocation is gone after free and after $device->destroy; a view is alive
-# as long as its parent.
-sub _device ($self) {
-    my $device = $self->{device} // Carp::croak("The buffer has already been freed");
+# Why the memory is gone, or undef while it is alive: an owned allocation is
+# gone after free and after $device->destroy, a view lives as long as its
+# parent, a global variable as long as its code, and a wrapped buffer as long
+# as its device. free and _device both decide with this.
+sub _gone ($self) {
+    my $device = $self->{device} // return "The buffer has already been freed";
     if (defined $self->{token}) {
-        Carp::croak("The buffer has already been freed") unless $device->_owns($self->{ptr}, $self->{token});
+        return $device->_owns($self->{ptr}, $self->{token}) ? undef : "The buffer has already been freed";
     }
-    elsif ($self->{parent}) {
-        $self->{parent}->_device;
-    }
-    elsif ($self->{program}) {
-        $self->{program}->_device;    # a global variable lives as long as its code
-    }
-    $device->_context;    # croaks after destroy and in a forked child
-    return $device;
+    return $self->{parent}->_gone  if $self->{parent};
+    return $self->{program}->_gone if $self->{program};
+    return $device->_gone;
 }
 
-# Whether the memory is still alive, like _device but without croaking.
-sub _is_live ($self) {
-    my $device = $self->{device} // return false;
-    return $device->_owns($self->{ptr}, $self->{token}) if defined $self->{token};
-    return $self->{parent}->_is_live                    if $self->{parent};
-    return $self->{program}->_is_live                   if $self->{program};
-    return $device->_is_live;
+# The device, as long as this buffer's memory is still alive.
+sub _device ($self) {
+    my $gone = $self->_gone;
+    Carp::croak($gone) if defined $gone;
+    my $device = $self->{device};
+    $device->_context;    # croaks in a forked child
+    return $device;
 }
 
 # The pointer to use with $device. Every object for the same ordinal shares
