@@ -211,6 +211,39 @@ subtest 'release and destroy' => sub {
     ok !$kept->release, 'releasing it afterwards returns false';
 };
 
+subtest 'device objects during a capture' => sub {
+    my $stream = $dev->stream;
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+
+    my $gone = CUDA::DriverAPI->device;
+    ok $gone->destroy;
+    ok lives {
+        $stream->capture(sub { ok !$gone->destroy, 'destroying a destroyed device is still a no-op' })
+    };
+    ok lives {
+        $stream->capture(sub { undef $gone })
+    }, 'and so is dropping it';
+
+    my $inner;
+    ok lives {
+        $stream->capture(
+            sub {
+                my $scoped = CUDA::DriverAPI->device;
+                my $event  = $scoped->event;    # released with it, after the capture
+                $inner = $scoped;
+                Scalar::Util::weaken($inner);
+            }
+        )
+    }, 'another device object can go out of scope';
+    ok !defined $inner, 'and is destroyed once the capture has ended';
+    like dies {
+        $stream->capture(sub { my $scoped = CUDA::DriverAPI->device; die "inner\n" })
+    }, qr/\Ainner\n\z/, 'also when the code dies';
+    is \@warnings, [], 'without warnings';
+    ok lives { $dev->buffer(size => 4)->fill(0)->read }, 'the device is usable afterwards';
+};
+
 subtest 'a failed graph release is retried without destroying a handle twice' => sub {
     my $scoped = CUDA::DriverAPI->device;
     my $small  = $scoped->buffer(size => 4);

@@ -291,10 +291,11 @@ sub _lowered_names ($names) {
 }
 
 sub destroy ($self) {
+    return false unless $self->{context};
 
     # The capturing stream and the context must outlive the capture.
     CUDA::DriverAPI::Graph::_refuse('Destroying the device');
-    my $ctx = delete $self->{context} or return false;
+    my $ctx = delete $self->{context};
 
     # A forked child inherits the objects but not a usable CUDA context:
     # drop them without calling the driver, which belongs to the parent.
@@ -327,6 +328,15 @@ sub destroy ($self) {
 }
 
 sub DESTROY ($self) {
+
+    # A device object going out of scope during a capture (another object for
+    # the same device: the capturing stream keeps its own alive) is destroyed
+    # once the capture has ended, like the frees.
+    if ($CUDA::DriverAPI::Graph::DEFERRED && $self->{context}) {
+        my $device = $self;
+        push @$CUDA::DriverAPI::Graph::DEFERRED, sub { $device->destroy };
+        return;
+    }
     $self->destroy;
     return;
 }
@@ -752,7 +762,8 @@ Waits for pending work, frees all memory, streams, events and code of this
 object, and releases the primary context. Objects created from it can no
 longer be used. Called automatically when the object and everything created
 from it have gone out of scope. Returns false if already destroyed. Croaks
-during a L<CUDA::DriverAPI::Stream/capture>.
+during a L<CUDA::DriverAPI::Stream/capture>; a device object going out of
+scope during one is destroyed once the capture has ended.
 
 =back
 

@@ -6,7 +6,8 @@ Revision history for Perl extension CUDA-DriverAPI
       a value that stringifies longer the second time (overloading, ties)
       could be copied past the end of the page-locked memory
     - Fix a crash when Device->destroy is called inside Stream->capture; it
-      now croaks there
+      now croaks there, and a device object going out of scope inside a
+      capture is destroyed once the capture has ended
     - A graph whose release failed is released again by Device->destroy
       without destroying a handle twice
     - free and release return false whenever the object was already
@@ -15,7 +16,8 @@ Revision history for Perl extension CUDA-DriverAPI
     - Documentation: Error->log and description, the full list of what a
       capture refuses, copy and typed fill restrictions, launch's
       cooperative and the array methods' stream option in the headers,
-      suggested_block_size in scalar context
+      suggested_block_size in scalar context; clearer abstracts for
+      CUDA::DriverAPI, Buffer and Memory
 
 v0.0.1 2026-12-05T03:18:49Z
 
