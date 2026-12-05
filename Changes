@@ -2,6 +2,8 @@ Revision history for Perl extension CUDA-DriverAPI
 
 {{$NEXT}}
 
+v0.0.1 2026-12-05T03:18:49Z
+
     - First release to CPAN
     - Use semantic versions in dotted form, starting at v0.0.1 (a prototype:
       the API may still change before v1.0.0)
