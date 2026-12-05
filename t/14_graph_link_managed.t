@@ -268,7 +268,7 @@ subtest 'a failed graph release is retried without destroying a handle twice' =>
     my $exec_destroy  = \&CUDA::DriverAPI::_graph_exec_destroy;
     my $graph_destroy = \&CUDA::DriverAPI::_graph_destroy;
     local *CUDA::DriverAPI::_graph_exec_destroy = sub ($ctx, $handle) {
-        die "injected\n" if $fail--;
+        die "injected\n" if $fail-- > 0;
         $destroyed{exec}++;
         $exec_destroy->($ctx, $handle);
     };
@@ -280,6 +280,21 @@ subtest 'a failed graph release is retried without destroying a handle twice' =>
     is \%destroyed, { graph => 1 }, 'the graph itself was destroyed';
     $fail = 0;
     ok lives { $scoped->destroy }, 'destroy retries the release';
+    is \%destroyed, { graph => 1, exec => 1 }, 'each handle is destroyed once';
+
+    my $other      = CUDA::DriverAPI->device;
+    my $tiny       = $other->buffer(size => 4);
+    my $kept       = $other->stream->capture(sub { $tiny->fill(0) });
+    my $fail_graph = 1;
+    local *CUDA::DriverAPI::_graph_destroy = sub ($ctx, $handle) {
+        die "graph failed\n" if $fail_graph-- > 0;
+        $destroyed{graph}++;
+        $graph_destroy->($ctx, $handle);
+    };
+    %destroyed = ();
+    like dies { $kept->release }, qr/\Agraph failed\n\z/, 'a failed graph destroy is reported';
+    is \%destroyed, { exec => 1 }, 'after the exec was destroyed';
+    ok lives { $other->destroy }, 'destroy retries the graph';
     is \%destroyed, { graph => 1, exec => 1 }, 'each handle is destroyed once';
 };
 

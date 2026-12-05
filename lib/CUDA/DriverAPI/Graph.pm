@@ -88,18 +88,18 @@ sub _keep (@objects) {
 # (Device::destroy keeps the record) destroys only what is left.
 sub _destroy_handles ($ctx, $handles) {
     my $error;
-    if ($handles->[1]) {
+
+    # The exec first: it was instantiated from the graph.
+    for my $step ([ 1, \&CUDA::DriverAPI::_graph_exec_destroy ], [ 0, \&CUDA::DriverAPI::_graph_destroy ]) {
+        my ($i, $destroy) = @$step;
+        next unless $handles->[$i];
         try {
-            CUDA::DriverAPI::_graph_exec_destroy($ctx, $handles->[1]);
-            $handles->[1] = 0;
+            $destroy->($ctx, $handles->[$i]);
+            $handles->[$i] = 0;
         }
         catch ($e) {
-            $error = $e;
+            $error //= $e;    # report the first failure
         }
-    }
-    if ($handles->[0]) {
-        CUDA::DriverAPI::_graph_destroy($ctx, $handles->[0]);
-        $handles->[0] = 0;
     }
     die $error if defined $error;
     return;

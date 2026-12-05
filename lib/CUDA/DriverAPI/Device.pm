@@ -293,16 +293,17 @@ sub _lowered_names ($names) {
 sub destroy ($self) {
     return false unless $self->{context};
 
-    # The capturing stream and the context must outlive the capture.
-    CUDA::DriverAPI::Graph::_refuse('Destroying the device');
-    my $ctx = delete $self->{context};
-
     # A forked child inherits the objects but not a usable CUDA context:
     # drop them without calling the driver, which belongs to the parent.
     unless ($self->_in_owner_process) {
+        delete $self->{context};
         $self->@{qw(allocations libraries resources owners)} = ({}, {}, {}, {});
         return true;
     }
+
+    # The capturing stream and the context must outlive the capture.
+    CUDA::DriverAPI::Graph::_refuse('Destroying the device');
+    my $ctx = delete $self->{context};
 
     # Release everything even if a step fails (e.g. a sticky kernel error),
     # then report the first failure.
@@ -333,7 +334,7 @@ sub DESTROY ($self) {
     # the same device: the capturing stream keeps its own alive) is destroyed
     # once the capture has ended, like the frees. The handles move to a copy,
     # so that this object is not resurrected.
-    if ($CUDA::DriverAPI::Graph::DEFERRED && $self->{context}) {
+    if ($CUDA::DriverAPI::Graph::DEFERRED && $self->{context} && $self->_in_owner_process) {
         my $copy = bless {%$self}, ref $self;
         %$self = ();
         push @$CUDA::DriverAPI::Graph::DEFERRED, sub {
