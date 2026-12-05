@@ -118,7 +118,9 @@ CUDA
 
     my $blocks = $kernel->max_active_blocks(block => 256, shared => 1024);
     ok $blocks >= 1, "max_active_blocks: $blocks";
-    my ($block, $min_grid) = $kernel->suggested_block_size(shared => 0);
+    my ($min_grid, $block) = $kernel->suggested_block_size(shared => 0);
+    is scalar($kernel->suggested_block_size(shared => 0)), $block,
+        'scalar context gives the block size, last in the list';
     ok $block >= 32 && $min_grid >= 1, "suggested_block_size: $block threads, grid of at least $min_grid";
     ok scalar($kernel->suggested_block_size(max_block => 64)) <= 64, 'max_block';
     like dies { $kernel->max_active_blocks(shared => 0) },               qr/block is required/;
@@ -177,11 +179,14 @@ subtest 'typed fill' => sub {
     like dies { $buffer->fill(1.5, type => 'f64') }, qr/fill cannot repeat the 8-byte f64 value 1.5/;
     like dies { $dev->buffer(size => 6)->fill(1, type => 'i32') },
         qr/The buffer of 6 bytes is not a whole number of i32 elements/;
-    like dies { $buffer->fill('x', type => 'f32') },            qr/Invalid f32 value: x/;
-    like dies { $buffer->fill(1, type => 'ptr') },              qr/Unknown element type: ptr/;
-    like dies { $buffer->fill(1, type => undef) },              qr/type must be an element type, not undef/;
-    like dies { $buffer->slice(2, 8)->fill(1, type => 'f32') }, qr/is not aligned to 4 bytes for f32/;
-    like dies { $buffer->fill(undef) },                         qr/Invalid byte: undef/;
+    like dies { $buffer->fill('x', type => 'f32') }, qr/Invalid f32 value: x/;
+    like dies { $buffer->fill(1,   type => 'ptr') }, qr/Unknown element type: ptr/;
+    like dies { $buffer->fill(1,   type => undef) }, qr/type must be an element type, not undef/;
+    like dies { $buffer->slice(2, 8)->fill(1, type => 'f32') },
+        qr/Filling f32 values sets 4 bytes at a time, so the buffer must start at a multiple of 4/;
+    like dies { $buffer->slice(2, 8)->fill(0, type => 'u64') },
+        qr/Filling u64 values sets 4 bytes at a time, so the buffer must start at a multiple of 4/, 'an 8-byte zero';
+    like dies { $buffer->fill(undef) }, qr/Invalid byte: undef/;
     is $dev->buffer(size => 0)->fill(1, type => 'f32')->size, 0, 'empty buffers';
 };
 

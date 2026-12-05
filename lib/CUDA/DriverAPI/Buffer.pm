@@ -33,9 +33,8 @@ sub fill ($self, $value = 0, %args) {
         Carp::croak("Invalid byte: " . ($value // 'undef'))
             unless defined $value && $value =~ /\A[0-9]+\z/ && $value <= 255;
         my $device = $self->_device;
-        CUDA::DriverAPI::Graph::_keep($self);
         CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, $value, $self->{size},
-            $device->_stream_handle($args{stream}))
+            $device->_queue($args{stream}, $self))
             if $self->{size};
         return $self;
     }
@@ -43,17 +42,18 @@ sub fill ($self, $value = 0, %args) {
     # The driver sets 1, 2 or 4 bytes at a time; an 8-byte value works when
     # its two halves are equal (e.g. 0).
     my $type  = $args{type} // Carp::croak("type must be an element type, not undef");
-    my $bytes = CUDA::DriverAPI::Kernel::_pack_element($type, $value);
+    my $bytes = CUDA::DriverAPI::Memory::_pack_element($type, $value);
     my $size  = length $bytes;
     $bytes = substr $bytes, 0, 4 if $size == 8 && substr($bytes, 0, 4) eq substr($bytes, 4);
     my $width = length $bytes;
     Carp::croak("fill cannot repeat the 8-byte $type value $value")                          if $width == 8;
     Carp::croak("The buffer of $self->{size} bytes is not a whole number of $type elements") if $self->{size} % $size;
-    Carp::croak("The buffer at $self->{ptr} is not aligned to $width bytes for $type")       if $self->{ptr} % $width;
+    Carp::croak(
+        "Filling $type values sets $width bytes at a time, so the buffer must start at a multiple of $width; it starts at $self->{ptr}"
+    ) if $self->{ptr} % $width;
     my $device = $self->_device;
-    my $stream = $device->_stream_handle($args{stream});
+    my $stream = $device->_queue($args{stream}, $self);
     return $self unless $self->{size};
-    CUDA::DriverAPI::Graph::_keep($self);
 
     if ($width == 1) {
         CUDA::DriverAPI::_memset($device->_context, $self->{ptr}, ord $bytes, $self->{size}, $stream);
@@ -74,22 +74,24 @@ sub copy_from ($self, $src, %args) {
     my $size   = CUDA::DriverAPI::Device::_size($args{size} // $src->size, 'size');
     $self->_check_range(0, $size);
     Carp::croak("Copy of $size bytes exceeds the source of " . $src->size . " bytes") if $size > $src->size;
-    return $self unless $size;
 
-    my $stream = $device->_stream_handle($args{stream});
-    if (blessed $src && $src->isa(__PACKAGE__)) {
+    if ($src->isa(__PACKAGE__)) {
         my $from = $src->_kernel_ptr($device);
 
         # The driver does not define copies between overlapping ranges
         # (easy to ask for with slices of one buffer).
         Carp::croak("The source and target of the copy overlap")
-            if $from < $self->{ptr} + $size && $self->{ptr} < $from + $size;
-        CUDA::DriverAPI::Graph::_keep($self, $src);
-        CUDA::DriverAPI::_copy_d2d($device->_context, $self->{ptr}, $from, $size, $stream);
+            if $size && $from < $self->{ptr} + $size && $self->{ptr} < $from + $size;
+        my $stream = $device->_queue($args{stream}, $self, $src);
+        CUDA::DriverAPI::_copy_d2d($device->_context, $self->{ptr}, $from, $size, $stream) if $size;
     }
     else {
-        CUDA::DriverAPI::Graph::_keep($self, $src);
-        CUDA::DriverAPI::_copy_h2d_async($device->_context, $self->{ptr}, $src->_host_ptr($device), $size, $stream);
+        my $host   = $src->_host_ptr($device);
+        my $stream = $device->_queue($args{stream}, $self, $src);
+        return $self unless $size;
+        my $pending = $src->_pending_event($stream, 'read');
+        CUDA::DriverAPI::_copy_h2d_async($device->_context, $self->{ptr}, $host, $size, $stream);
+        $src->_record_pending($stream, $pending);
     }
     return $self;
 }
@@ -107,10 +109,12 @@ sub copy_to ($self, $dst, %args) {
     my $size   = CUDA::DriverAPI::Device::_size($args{size} // $self->{size}, 'size');
     $self->_check_range(0, $size);
     $dst->_check_range(0, $size);
-    CUDA::DriverAPI::Graph::_keep($self, $dst);
-    CUDA::DriverAPI::_copy_d2h_async($device->_context, $dst->_host_ptr($device),
-        $self->{ptr}, $size, $device->_stream_handle($args{stream}))
-        if $size;
+    my $host   = $dst->_host_ptr($device);
+    my $stream = $device->_queue($args{stream}, $self, $dst);
+    return $self unless $size;
+    my $pending = $dst->_pending_event($stream, 'write');
+    CUDA::DriverAPI::_copy_d2h_async($device->_context, $host, $self->{ptr}, $size, $stream);
+    $dst->_record_pending($stream, $pending);
     return $self;
 }
 
@@ -320,8 +324,7 @@ kernel launch.
 =item C<< $buffer->copy_to($target, size => $bytes, stream => $stream) >>
 
 The other way round (default size: this buffer's). Copying to a host buffer
-is asynchronous too: wait for the stream, or an event recorded after the
-copy, before reading the host buffer.
+is asynchronous too; reading the host buffer waits for the copy.
 
 =item C<< $buffer->free >>
 

@@ -83,7 +83,7 @@ sub buffer ($self, %args) {
     my $ptr = CUDA::DriverAPI::_malloc($self->_context, $size == 0 ? 1 : $size);
     $self->{allocations}{$ptr} = $size;
     my $buffer = CUDA::DriverAPI::Buffer->_new($self, $ptr, $size, token => $self->_own($ptr));
-    $buffer->write($data) if defined $data;
+    _initialize($buffer, $data) if defined $data;
     return $buffer;
 }
 
@@ -107,7 +107,7 @@ sub managed_buffer ($self, %args) {
     my $ptr = CUDA::DriverAPI::_managed_alloc($self->_context, $size == 0 ? 1 : $size);
     $self->{allocations}{$ptr} = $size;    # freed with cuMemFree like other buffers
     my $buffer = CUDA::DriverAPI::Buffer->_new($self, $ptr, $size, token => $self->_own($ptr));
-    $buffer->write($data) if defined $data;
+    _initialize($buffer, $data) if defined $data;
     return $buffer;
 }
 
@@ -148,6 +148,7 @@ sub link_code ($self, $inputs, %args) {
             push @entries, [ $LINK_INPUT{$type}, $input->{file}, $input->{file}, 1 ];
         }
         else {
+            Carp::croak("Link input $i is empty") unless length $input->{ $kinds[0] };
             push @entries, [ $LINK_INPUT{ $kinds[0] }, $input->{ $kinds[0] }, $input->{name} // "input$i", 0 ];
         }
     }
@@ -186,7 +187,7 @@ sub host_buffer ($self, %args) {
     my $buffer =
         CUDA::DriverAPI::HostBuffer->_new($self, $ptr, $size, $key,
         $self->_own_resource($key, \&CUDA::DriverAPI::_host_free, $ptr));
-    $buffer->write($data) if defined $data;
+    _initialize($buffer, $data) if defined $data;
     return $buffer;
 }
 
@@ -349,6 +350,16 @@ sub _constant ($table, $what, $name) {
     return $table->{$name} // Carp::croak("Unknown $what: $name");
 }
 
+# Writes the initial data of a new buffer, freeing the buffer at once if that
+# fails instead of leaving it to the caller's garbage.
+sub _initialize ($buffer, $data) {
+    my $written = eval { $buffer->write($data); 1 };
+    return if $written;
+    my $error = $@;
+    eval { $buffer->free; 1 } or undef;    # report the write error, not a failure to free
+    die $error;
+}
+
 sub _check_keys ($args, @known) {
     my %known   = map       { $_ => 1 } @known;
     my @unknown = sort grep { !$known{$_} } keys %$args;
@@ -407,8 +418,17 @@ sub _release_resource ($self, $key, $token) {
     return;
 }
 
-# The stream handle for a kernel launch, copy or fill: the given stream, the
-# current one (with_stream), or 0 for the legacy default stream.
+# Every method that queues device work (kernel launches, fills, device copies,
+# event records, waits) gets its stream handle here, with the objects the work
+# uses: during a capture the graph keeps them alive (CUDA::DriverAPI::Graph).
+sub _queue ($self, $stream, @objects) {
+    my $handle = $self->_stream_handle($stream);
+    CUDA::DriverAPI::Graph::_keep(@objects);
+    return $handle;
+}
+
+# The stream handle for device work: the given stream, the current one
+# (with_stream), or 0 for the legacy default stream.
 sub _stream_handle ($self, $stream) {
     my $handle = _resolve_stream($self, $stream);
     Carp::croak("During a capture, work must go to the capturing stream")

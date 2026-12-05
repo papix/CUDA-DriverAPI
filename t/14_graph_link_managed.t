@@ -13,6 +13,8 @@ extern "C" __global__ void add(int *data, int n, int value)
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) data[i] += value;
 }
+extern "C" __global__ void unused_kernel() {}
+__device__ int unused_variable;
 CUDA
 my $add = $program->kernel('add', signature => [qw(ptr i32 i32)]);
 my $n   = 256;
@@ -53,7 +55,7 @@ subtest 'graphs record fills and copies with host buffers' => sub {
     for my $round (1 .. 3) {
         $host->write_array([ (0 + $round) x $n ], type => 'i32');
         $graph->launch(stream => $stream);
-        $stream->synchronize;
+        $stream->synchronize if $round == 1;    # later rounds rely on the host buffer waiting
         is $host->read_array(type => 'i32', dims => [2]), [ (100 + $round) x 2 ], "round $round";
     }
 
@@ -93,6 +95,15 @@ subtest 'invalid work during a capture' => sub {
         $stream->capture(sub { die "inner\n" })
     }, qr/\Ainner\n\z/, 'errors from the code are rethrown';
     like dies { $stream->capture('x') }, qr/Expected a code reference/;
+    like dies {
+        $stream->capture(sub { $program->kernel('unused_kernel') })
+    }, qr/Looking up a kernel for the first time is not allowed during a capture/;
+    like dies {
+        $stream->capture(sub { $program->global('unused_variable') })
+    }, qr/Looking up a variable for the first time is not allowed during a capture/;
+    ok lives {
+        $stream->capture(sub { $program->kernel('add') })
+    }, 'a kernel looked up before is fine';
     like dies {
         $stream->capture(sub { $dev->buffer(size => 4) })
     }, qr/Allocating is not allowed during a capture/;
@@ -199,6 +210,11 @@ CUDA
     my $from_ptx = $dev->link_code([ { ptx => $main_ptx, name => 'main.ptx' }, { file => "$file" } ]);
     $from_ptx->kernel('use_helper')->launch(grid => 1, block => 1, args => [$data]);
     is $data->read_array(type => 'i32', dims => [1]), [42];
+    $data->fill(0);
+    $dev->link_code([ { ptx => "$main_ptx\0" }, { file => "$file" } ])
+        ->kernel('use_helper')
+        ->launch(grid => 1, block => 1, args => [$data]);
+    is $data->read_array(type => 'i32', dims => [1]), [42], 'PTX that already ends with a NUL';
 
     my $error = dies {
         $dev->link_code(
@@ -211,6 +227,7 @@ CUDA
     like dies { $dev->link_code([]) },                               qr/link_code takes an array reference of inputs/;
     like dies { $dev->link_code(['x']) },                            qr/Link input 0 must be a hash reference/;
     like dies { $dev->link_code([ { ptx => 'a', cubin => 'b' } ]) }, qr/Link input 0 needs exactly one of/;
+    like dies { $dev->link_code([ { ptx => '' } ]) },                qr/Link input 0 is empty/;
     like dies { $dev->link_code([ { file => "$file.txt" } ]) },      qr/No such file/;
     like dies { $dev->link_code([ { source => 'x', arch => 1 } ]) }, qr/Unknown key in link input 0: arch/;
 };

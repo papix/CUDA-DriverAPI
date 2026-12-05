@@ -243,6 +243,55 @@ subtest 'freeing memory or code that a stream still uses waits for it' => sub {
     ok lives { $dev->synchronize }, 'and nothing failed';
 };
 
+subtest 'host buffers wait for copies still using them' => sub {
+    my $stream = $dev->stream(non_blocking => 1);
+    my $host   = $dev->host_buffer(data => pack('l', 0));
+    my $data   = $dev->buffer(size => 4);
+
+    $slow_set->launch(%one, args => [ $data, 77, $cycles ], stream => $stream);
+    $data->copy_to($host, stream => $stream);
+    ok !$stream->is_done, 'the copy is still queued';
+    is unpack('l', $host->read), 77, 'a read waits for the download';
+
+    $slow_set->launch(%one, args => [ $data, 1, $cycles ], stream => $stream);
+    $data->copy_from($host, stream => $stream);    # uploads 77 once the kernel is done
+    $host->write(pack('l', 5));    # must not change what is uploaded
+    is unpack('l', $data->read(stream => $stream)), 77, 'a write waits for the upload';
+    is $host->read_array(type => 'i32', dims => [1]), [5];
+
+    # Copies on two streams: the read waits for both, not only the last one.
+    my $fast  = $dev->stream(non_blocking => 1);
+    my $pair  = $dev->host_buffer(data => pack('l', 0));
+    my $other = $dev->buffer(size => 4);
+    $slow_set->launch(%one, args => [ $data, 33, $cycles ], stream => $stream);
+    $data->copy_to($pair, stream => $stream);    # download, after the slow kernel
+    $other->copy_from($pair, stream => $fast);    # upload on another stream, queued last
+    is unpack('l', $pair->read), 33, 'the read waited for the slow stream too';
+    ok $stream->is_done;
+    is [ keys %{ $pair->{waiting}{write} } ], [], 'no events are kept once waited for';
+
+    # A copy that only reads a host buffer makes host writes wait, not reads.
+    $slow_set->launch(%one, args => [ $data, 1, $cycles ], stream => $stream);
+    $data->copy_from($pair, stream => $stream);
+    is unpack('l', $pair->read), 33, 'a read does not wait for an upload';
+    ok !$stream->is_done, 'the upload is still queued';
+    $pair->write(pack('l', 44));
+    ok $stream->is_done, 'a write waited for it';
+    is unpack('l', $data->read), 33;
+
+    like dies { $data->copy_to($pair, size => 0, stream => 'x') }, qr/stream must be a CUDA::DriverAPI::Stream/,
+        'an empty copy still checks its stream';
+
+    $data->copy_to($pair, stream => $stream);
+    like dies {
+        $stream->capture(sub { $pair->read })
+    }, qr/Waiting for a copy of a host buffer is not allowed during a capture/;
+    $pair->read;    # waits outside the capture
+    ok lives {
+        $stream->capture(sub { $pair->read })
+    }, 'nothing to wait for: host access is fine';
+};
+
 subtest 'release and destroy' => sub {
     my $stream = $dev->stream;
     my $event  = $dev->event;

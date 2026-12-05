@@ -1089,11 +1089,16 @@ PPCODE:
             err = CU(cuLinkAddFile)(state, type, data, 0, NULL, NULL);
         }
         else {
-            /* PTX must be NUL-terminated; byte strings are, and the size
-             * includes the terminator. */
+            /* PTX must be NUL-terminated and the size includes the
+             * terminator. Perl strings always have one after their end; PTX
+             * from NVRTC may already end with it. */
+            size_t size = len;
+
+            if (type == CU_JIT_INPUT_PTX && (len == 0 || data[len - 1] != '\0')) {
+                size = len + 1;
+            }
             stage = "LinkAddData";
-            err = CU(cuLinkAddData)(state, type, (void *)data, type == CU_JIT_INPUT_PTX ? len + 1 : len, name, 0, NULL,
-                                    NULL);
+            err = CU(cuLinkAddData)(state, type, (void *)data, size, name, 0, NULL, NULL);
         }
     }
     if (err == CUDA_SUCCESS) {
