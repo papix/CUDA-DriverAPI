@@ -24,6 +24,29 @@ Revision history for Perl extension CUDA-DriverAPI
       synchronize, is_done, elapsed_since and wait_for until it is recorded
       again, instead of failing with CUDA_ERROR_INVALID_VALUE; waiting
       inside a capture for an event recorded outside it croaks
+    - Leaving the code of Stream->capture with next, last or goto ends the
+      capture and runs the deferred frees; the capture stayed open and
+      every later call in the context failed. A child forked by the capture
+      code croaks there instead of calling the driver
+    - Slices of a view, global variable or wrapped buffer stay usable
+      when that object is freed (free only detaches it, as documented)
+    - link_code refuses object and library inputs that are not an ELF
+      object or an ar archive (thin archives only as files), as the
+      driver linked nothing from them without an error, and documents
+      that linked inputs must be relocatable code
+    - read_array(into => ...) checks the shape of the array and its
+      read-only elements before changing it
+    - read_array(into => $ndarray) croaks instead of detaching a PDL
+      slice whose dims differ from the requested ones
+    - An f32 from an integer beyond 2**53, as a number or a string
+      (write_array, fill, kernel arguments), is rounded once, not via a
+      double
+    - Device->with_stream croaks for a destroyed device object; failures to
+      load the driver name the caller's line; elapsed_since on an event
+      recorded in a capture says so
+    - Documentation: methods returning a pair (driver_version,
+      compute_capability, memory_info, ...) need list context; capture and
+      host buffers; xt/perlcritic.t skips without Test::Perl::Critic
     - Reading more than a Perl string can hold croaks instead of aborting
       the process, and the requested size no longer wraps
     - Device ordinals, numeric attribute and limit names, stream priorities,
@@ -34,9 +57,10 @@ Revision history for Perl extension CUDA-DriverAPI
       arguments shorter than their parameter are padded with zeros instead
       of being read past their end (their number still cannot be checked)
     - Wide characters in byte data, load and link_code croak at the
-      caller's line; compile(undef) croaks; NUL bytes in a source, name
-      expression, kernel or variable name croak instead of truncating it; Stream->record
-      checks its argument; write(undef) croaks instead of warning; an
+      caller's line; compile(undef) croaks; NUL bytes in strings passed to
+      the driver or NVRTC as C strings (sources, names, options, name
+      expressions, lowered names, kernel and variable names) croak
+      instead of truncating them; Stream->record checks its argument; write(undef) croaks instead of warning; an
       array element type with trailing characters ("u8\0x") is unknown
     - The forked-child error suggests exec instead of creating a device,
       which the driver refuses; load documents that images must be trusted

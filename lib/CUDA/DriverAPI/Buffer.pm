@@ -6,8 +6,8 @@ use parent -norequire, 'CUDA::DriverAPI::Memory';
 our $VERSION = "v0.0.1";
 
 # Created by CUDA::DriverAPI::Device->buffer (token: owns its allocation),
-# ->wrap_buffer (external: owns nothing) and Buffer->slice (parent: a view
-# into another buffer, kept alive by this one). Every buffer holds its device
+# ->wrap_buffer (external: owns nothing) and Buffer->slice (a view, holding
+# the buffer that owns the memory as parent, or the program of a global). Every buffer holds its device
 # object, so that the device outlives it.
 sub _new ($class, $device, $ptr, $size, %how) {
     return bless { device => $device, ptr => $ptr, size => $size, %how }, $class;
@@ -23,7 +23,12 @@ sub slice ($self, $offset, $size = undef) {
     Carp::croak("Offset $offset is outside the buffer of $self->{size} bytes") if $offset > $self->{size};
     $size = CUDA::DriverAPI::Device::_size($size // $self->{size} - $offset, 'size');
     $self->_check_range($offset, $size);
-    return __PACKAGE__->_new($self->{device}, $self->{ptr} + $offset, $size, parent => $self);
+
+    # The view depends on what keeps the memory alive, not on this object:
+    # freeing a view, global or wrapped buffer only detaches it.
+    my %owner =
+        defined $self->{token} ? (parent => $self) : map { $_ => $self->{$_} } grep { $self->{$_} } qw(parent program);
+    return __PACKAGE__->_new($self->{device}, $self->{ptr} + $offset, $size, %owner);
 }
 
 sub fill ($self, $value = 0, %args) {

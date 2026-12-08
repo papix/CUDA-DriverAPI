@@ -234,7 +234,7 @@ sub _pack_value ($device, $name, $i, $type, $value) {
     if (my $problem = CUDA::DriverAPI::Memory::_element_problem($type, $value)) {
         Carp::croak("Argument $i of $name must be a $type value, got " . ($value // 'undef') . " ($problem)");
     }
-    return pack $FORMAT{$type}, $value;
+    return $type eq q{f32} ? CUDA::DriverAPI::_pack_f32($value) : pack $FORMAT{$type}, $value;
 }
 
 sub _is_buffer ($value) {

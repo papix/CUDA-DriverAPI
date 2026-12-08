@@ -101,14 +101,21 @@ subtest 'string arguments' => sub {
     like dies { $dev->load($wide) },                     qr/Wide character in subroutine entry$line/, 'load';
     like dies { $dev->link_code([ { ptx => $wide } ]) }, qr/Wide character in subroutine entry$line/, 'link_code';
 
-    like dies { $dev->compile(undef) },                                  qr/The source is required$line/;
-    like dies { $dev->compile("int x;\0junk") },                         qr/The source cannot contain a NUL byte/;
-    like dies { $program->kernel("scale\0junk") },                       qr/A kernel name cannot contain a NUL byte/;
-    like dies { $program->global("x\0junk") },                           qr/A variable name cannot contain a NUL byte/;
-    like dies { $dev->compile('int x;', name_expressions => ["f\0x"]) }, qr/Invalid name expression/;
-    like dies { $buffer->read_array(type => "u8\0junk", dims => [1]) },  qr/Unknown array element type/;
-    like dies { $buffer->write_array([1], type => "u8\0junk") },         qr/Unknown array element type/;
-    like dies { $buffer->write(undef) },                                 qr/No data to write$line/;
+    like dies { $dev->compile(undef) },            qr/The source is required$line/;
+    like dies { $dev->compile("int x;\0junk") },   qr/The source cannot contain a NUL byte/;
+    like dies { $program->kernel("scale\0junk") }, qr/A kernel name cannot contain a NUL byte/;
+    like dies { $program->global("x\0junk") },     qr/A variable name cannot contain a NUL byte/;
+    like dies { $dev->compile('int x;', name_expressions => ["f\0x"]) },
+        qr/A name expression cannot contain a NUL byte$line/;
+    like dies { $dev->compile('int x;', name => "a\0b") },             qr/The name cannot contain a NUL byte$line/;
+    like dies { $dev->compile('int x;', options => ["-G\0-O3"]) },     qr/An option cannot contain a NUL byte$line/;
+    like dies { $dev->link_code([ { source => "int x;\0" } ]) },       qr/The source cannot contain a NUL byte$line/;
+    like dies { $dev->link_code([ { ptx => 'x', name => "a\0b" } ]) }, qr/The name cannot contain a NUL byte$line/;
+    like dies { $dev->load('x', lowered_names => { f => "_Z1fv\0x" }) },
+        qr/The lowered name of f cannot contain a NUL byte$line/;
+    like dies { $buffer->read_array(type => "u8\0junk", dims => [1]) }, qr/Unknown array element type/;
+    like dies { $buffer->write_array([1], type => "u8\0junk") },        qr/Unknown array element type/;
+    like dies { $buffer->write(undef) },                                qr/No data to write$line/;
 
     my $stream = $dev->stream;
     like dies { $stream->record('x') },                 qr/Expected a CUDA::DriverAPI::Event$line/;
@@ -124,6 +131,63 @@ subtest 'string arguments' => sub {
     print {$fh} $ptx;
     close $fh;
     ok lives { $dev->link_code([ { file => $path } ])->kernel('k') }, 'link_code finds a non-ASCII file';
+};
+
+subtest 'views of views stay usable when a view is freed' => sub {
+    my $buffer = $dev->buffer(size => 64)->fill(7);
+    my $view   = $buffer->slice(0, 32);
+    my $inner  = $view->slice(0, 16);
+    ok $view->free, 'the view is detached';
+    is length $inner->read, 16, 'a slice of it still reads the memory';
+
+    my $globals = $dev->compile('__device__ int gvar[4];');
+    my $global  = $globals->global('gvar');
+    my $part    = $global->slice(0, 4);
+    $global->free;
+    is length $part->read, 4, 'a slice of a freed global variable';
+    $globals->release;
+    like dies { $part->read }, qr/The program has already been released/, q{until the program is released};
+
+    my $wrapped = $dev->wrap_buffer(ptr => $buffer->ptr, size => 64);
+    my $piece   = $wrapped->slice(8, 8);
+    $wrapped->free;
+    is length $piece->read, 8, 'a slice of a freed wrapped buffer';
+    $buffer->free;
+    like dies { $inner->read }, qr/The buffer has already been freed/, 'the owner still decides';
+};
+
+subtest 'state checks' => sub {
+    my $line = qr/ at \Q${\__FILE__}\E line \d+\.$/;
+    my $gone = CUDA::DriverAPI->device;
+    $gone->destroy;
+    like dies {
+        $gone->with_stream($dev->stream, sub { 1 })
+    }, qr/The device has already been destroyed$line/;
+
+    # A misshaped into croaks before anything changes.
+    my $buffer = $dev->buffer(size => 16);
+    $buffer->write_array([ [ 1, 2 ], [ 3, 4 ] ], type => 'i32', rank => 2);
+    my $into = [ [ 9, 9 ], 'x' ];
+    like dies { $buffer->read_array(type => 'i32', dims => [ 2, 2 ], into => $into) },
+        qr/Element \[1\] is not an array reference/;
+    is $into, [ [ 9, 9 ], 'x' ], 'into is untouched';
+    my @row = (9, 9);
+    Internals::SvREADONLY($row[1], 1);
+    my $fixed = [ [ 9, 9 ], \@row ];
+    like dies { $buffer->read_array(type => 'i32', dims => [ 2, 2 ], into => $fixed) },
+        qr/Element \[1\]\[1\] of into is read-only/;
+    is $fixed->[0], [ 9, 9 ], 'also with a read-only element';
+
+    # f32 from an integer beyond 2**53 rounds once.
+    my $big = 1152921573326323713;    # 2**60 + 2**36 + 1, an integer
+    $buffer->write_array([$big], type => 'f32');
+    is unpack('f', $buffer->read(size => 4)), unpack('f', pack 'f', 2**60 + 2**37), 'write_array';
+    $buffer->fill($big, type => 'f32');
+    is unpack('f', $buffer->read(size => 4)), unpack('f', pack 'f', 2**60 + 2**37), 'fill';
+    $buffer->write_array(["$big"], type => 'f32');
+    is unpack('f', $buffer->read(size => 4)), unpack('f', pack 'f', 2**60 + 2**37), 'an integer string';
+    $buffer->write_array(["-$big"], type => 'f32');
+    is unpack('f', $buffer->read(size => 4)), unpack('f', pack 'f', -(2**60 + 2**37)), 'a negative one';
 };
 
 subtest 'empty arrays have a bounded number of rows' => sub {
@@ -165,6 +229,28 @@ subtest 'a forked child leaves the parent\'s objects alone' => sub {
     is $buffer->read_array(type => 'f32', dims => [2]), [ 1, 2 ], 'the parent\'s buffer still works';
     $scale->launch(grid => 1, block => 32, args => [ $buffer, [ i32 => 2 ], [ f64 => 2 ] ]);
     is $buffer->read_array(type => 'f32', dims => [2]), [ 2, 4 ], 'and so does its program';
+};
+
+subtest 'a child forked inside a capture ends nothing' => sub {
+    my $stream = $dev->stream;
+    my $stderr = File::Temp->new;
+    my $child;
+    my $graph = eval {
+        $stream->capture(sub { $child = fork // die "fork: $!" });
+    };
+    if (defined $child && $child == 0) {
+
+        # The child leaves the capture code too, and must not end the
+        # parent's capture.
+        open STDERR, '>&', $stderr or die $!;
+        print STDERR "unexpected: ", $@ || 'no error', "\n"
+            unless $@ =~ /CUDA objects cannot be used in a forked child process/;
+        POSIX::_exit(0);
+    }
+    waitpid $child, 0;
+    is $?,                                                                    0,  'the child exited cleanly';
+    is do { local $/; open my $fh, '<', $stderr->filename or die $!; <$fh> }, '', 'nothing on its STDERR';
+    ok lives { $graph->launch(stream => $stream); $stream->synchronize }, 'the parent\'s capture is intact';
 };
 
 done_testing;

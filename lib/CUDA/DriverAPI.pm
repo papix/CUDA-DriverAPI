@@ -29,11 +29,11 @@ sub device ($class, $ordinal = 0) {
 }
 
 sub device_count ($class) {
-    return _device_count();
+    return CUDA::DriverAPI::Memory::_at_caller(\&_device_count);    # loads the driver
 }
 
 sub driver_version ($class) {
-    my $version = _driver_version();
+    my $version = CUDA::DriverAPI::Memory::_at_caller(\&_driver_version);
     return (int($version / 1000), int($version % 1000 / 10));
 }
 
@@ -157,7 +157,8 @@ The number of CUDA devices.
 =item C<< CUDA::DriverAPI->driver_version >>
 
 The CUDA version the driver supports, as C<($major, $minor)>, e.g.
-C<(13, 0)>.
+C<(13, 0)>. Call it, like every method returning such a pair, in list
+context: in scalar context it returns the minor version only.
 
 =item C<< CUDA::DriverAPI->nvrtc_version >>
 

@@ -70,7 +70,7 @@ sub _pack_element ($type, $value) {
     if (my $problem = _element_problem($type, $value)) {
         Carp::croak("Invalid $type value: " . ($value // 'undef') . " ($problem)");
     }
-    return pack $format, $value;
+    return $type eq q{f32} ? CUDA::DriverAPI::_pack_f32($value) : pack $format, $value;
 }
 
 # Runs an XS call whose argument errors are plain croaks, and reports them at
@@ -249,7 +249,14 @@ sub _read_pdl ($self, $type, $dims, $into, $stream) {
     $self->_check_array_size($bytes);
 
     my $pdl = $into // PDL->new_from_specification(PDL::Type->new($pdl_type), @pdl_dims);
-    $pdl->reshape(@pdl_dims) unless "@{[ $pdl->dims ]}" eq "@pdl_dims";
+    unless ("@{[ $pdl->dims ]}" eq "@pdl_dims") {
+
+        # Reshaping a slice would cut it off from its parent, which would
+        # then not see the data.
+        Carp::croak("into is a slice of another ndarray with dims (@{[ $pdl->dims ]}), expected (@pdl_dims)")
+            if defined $pdl->trans_parent;
+        $pdl->reshape(@pdl_dims);
+    }
     $pdl->make_physical;
 
     $self->_get_into($pdl->get_dataref, $stream);

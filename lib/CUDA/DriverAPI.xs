@@ -440,7 +440,29 @@ nv_to_float(NV v)
     return (float)v;
 }
 
-#define SvFLOAT_nomg(sv) nv_to_float(SvNV_nomg(sv))
+/* An integer converts to float directly: through a double, one beyond 2**53
+ * would be rounded twice and could end up on the wrong float. */
+static float
+sv_to_float(pTHX_ SV *sv)
+{
+    if (SvIOK(sv) && !SvNOK(sv)) {
+        return SvIsUV(sv) ? (float)SvUVX(sv) : (float)SvIVX(sv);
+    }
+    /* The same for an integer given as a string, as large ones often are. */
+    if (SvPOK(sv) && !SvNIOK(sv)) {
+        STRLEN len;
+        const char *pv = SvPV_nomg(sv, len);
+        UV uv;
+        int flags = grok_number(pv, len, &uv);
+
+        if ((flags & (IS_NUMBER_IN_UV | IS_NUMBER_NOT_INT | IS_NUMBER_GREATER_THAN_UV_MAX)) == IS_NUMBER_IN_UV) {
+            return (flags & IS_NUMBER_NEG) ? -(float)uv : (float)uv;
+        }
+    }
+    return nv_to_float(SvNV_nomg(sv));
+}
+
+#define SvFLOAT_nomg(sv) sv_to_float(aTHX_ sv)
 
 /* Converts one innermost row of n elements into dst. */
 static void
@@ -620,6 +642,48 @@ build_level(pTHX_ int level, int rank, const size_t *dims, elem_type type, size_
 
 /* Fills an existing nested array in place, reusing its scalars and rows and
  * resizing every level to the requested shape. */
+/* Checks the shape of an into array before fill_level changes anything, so
+ * that a misshaped row croaks with the array untouched: every row that
+ * exists must be undef or an array reference. Magical (tied) arrays and
+ * elements are left to fill_level, which reads each of them once. */
+static void
+check_level(pTHX_ AV *av, int level, int rank, const size_t *dims, size_t *path)
+{
+    SSize_t i, n;
+
+    if (SvREADONLY(av)) {
+        croak("Modification of a read-only array in into%s", level ? format_path(aTHX_ path, level) : "");
+    }
+    if (SvMAGICAL(av)) {
+        return;
+    }
+    n = AvFILLp(av) + 1;
+    if ((size_t)n > dims[level]) {
+        n = (SSize_t)dims[level];
+    }
+    for (i = 0; i < n; i++) {
+        SV *sv = AvARRAY(av)[i];
+
+        if (!sv || SvMAGICAL(sv)) {
+            continue;
+        }
+        path[level] = (size_t)i;
+        if (level == rank - 1) {
+            if (SvREADONLY(sv)) {
+                croak("Element %s of into is read-only", format_path(aTHX_ path, level + 1));
+            }
+            continue;
+        }
+        if (!SvOK(sv)) {
+            continue;
+        }
+        if (!SvROK(sv) || SvTYPE(SvRV(sv)) != SVt_PVAV) {
+            croak("Element %s is not an array reference", format_path(aTHX_ path, level + 1));
+        }
+        check_level(aTHX_ (AV *)SvRV(sv), level + 1, rank, dims, path);
+    }
+}
+
 static void
 fill_level(pTHX_ AV *av, int level, int rank, const size_t *dims, elem_type type, size_t esize,
            const char **src, size_t *path)
@@ -777,6 +841,19 @@ CODE:
 
     (void)SvPVbyte(data, len);
     RETVAL = (UV)len;
+}
+OUTPUT:
+    RETVAL
+
+SV *
+_pack_f32(SV *value)
+CODE:
+{
+    float v;
+
+    SvGETMAGIC(value);
+    v = sv_to_float(aTHX_ value);
+    RETVAL = newSVpvn((const char *)&v, sizeof v);
 }
 OUTPUT:
     RETVAL
@@ -1474,6 +1551,9 @@ CODE:
     SvGETMAGIC(into);
     if (SvOK(into) && (!SvROK(into) || SvTYPE(SvRV(into)) != SVt_PVAV)) {
         croak("into must be an array reference");
+    }
+    if (SvOK(into)) {
+        check_level(aTHX_ (AV *)SvRV(into), 0, rank, dims, path);
     }
 
     if (host) {

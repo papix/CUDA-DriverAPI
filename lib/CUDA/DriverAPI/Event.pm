@@ -50,6 +50,8 @@ sub elapsed_since ($self, $start) {
     for my $event ($start, $self) {
         Carp::croak("Timing is disabled for this event") unless $event->{timing};
         $event->_check_not_captured;
+        Carp::croak("The event was recorded during a capture, which records no timing")
+            if defined $event->{captured};
         Carp::croak("The event has not been recorded yet") unless $event->{recorded};
     }
     return CUDA::DriverAPI::_event_elapsed($device->_context, $start->_handle_for($device), $self->{handle});

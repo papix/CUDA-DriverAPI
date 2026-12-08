@@ -60,6 +60,22 @@ sub capture ($self, $code) {
     local $CUDA::DriverAPI::Graph::DEFERRED = \@deferred;
 
     CUDA::DriverAPI::_stream_begin_capture($ctx, $self->{handle});
+
+    # try catches only die: a next, last or goto out of the code skips the
+    # rest of this method. The guard then ends the capture, which otherwise
+    # stays open and breaks the whole context, and runs the deferred releases.
+    my $handle = $self->{handle};
+    my $pid    = $$;
+    my $guard  = bless [
+        sub {
+            return unless $$ == $pid;    # a child forked by the code calls no driver function
+            undef $CUDA::DriverAPI::Graph::DEFERRED;
+            my $graph = eval { CUDA::DriverAPI::_stream_end_capture($ctx, $handle) };
+            _destroy_quietly($ctx, $graph);
+            _run_deferred(\@deferred);
+        }
+        ],
+        'CUDA::DriverAPI::Stream::_Guard';
     my $error;
     try {
         local $CUDA::DriverAPI::Graph::KEEP           = \%keep;
@@ -70,6 +86,14 @@ sub capture ($self, $code) {
     }
     catch ($e) {
         $error = $e;
+    }
+    @$guard = ();    # the capture ended normally or with die: handled below
+
+    # A child forked by the code stops here, before any driver call, with its
+    # own error if it had one.
+    unless ($$ == $pid) {
+        die $error if defined $error;
+        $device->_context;    # croaks in a forked child
     }
 
     # End the capture in every case, so that the stream is usable again.
@@ -94,14 +118,7 @@ sub capture ($self, $code) {
             $error = $e;
         }
     }
-    for my $release (splice @deferred) {
-
-        # A failed free keeps its record, and destroy retries it. Report it
-        # like a failure in DESTROY, without hiding the capture's result.
-        try { $release->() } catch ($e) {
-            warn "\t(in cleanup) $e";
-        }
-    }
+    _run_deferred(\@deferred);
     if (defined $error) {
         _destroy_quietly($ctx, $graph);
         die $error;
@@ -115,6 +132,19 @@ sub capture ($self, $code) {
         [ values %keep ],
         [ values %copied ]
     );
+}
+
+# Runs the releases deferred during a capture.
+sub _run_deferred ($deferred) {
+    for my $release (splice @$deferred) {
+
+        # A failed free keeps its record, and destroy retries it. Report it
+        # like a failure in DESTROY, without hiding the capture's result.
+        try { $release->() } catch ($e) {
+            warn "\t(in cleanup) $e";
+        }
+    }
+    return;
 }
 
 # Destroys the graph of a failed capture without hiding the original error.
@@ -155,6 +185,14 @@ sub _handle_for ($self, $device) {
 sub _event_handle ($event, $device) {
     Carp::croak("Expected a CUDA::DriverAPI::Event") unless blessed $event && $event->isa('CUDA::DriverAPI::Event');
     return $event->_handle_for($device);
+}
+
+# A guard ([ $code ]) runs its code when it goes away, unless emptied first.
+sub CUDA::DriverAPI::Stream::_Guard::DESTROY ($guard) {
+    my $code = shift @$guard or return;
+    local $@;
+    eval { $code->(); 1 } or warn "\t(in cleanup) $@";
+    return;
 }
 
 1;
@@ -228,7 +266,8 @@ Inside the code, use buffers, host buffers and kernels created (and looked
 up) beforehand.
 These croak: allocating, synchronizing, querying a stream or event
 (C<is_done>), copying from or to Perl data, accessing a host buffer that a
-copy still uses, looking up a kernel or global variable for the first time,
+copy queued before the capture still uses (copies captured in it have not
+run, so their host buffers stay accessible), looking up a kernel or global variable for the first time,
 queuing work on another stream, waiting for an event recorded outside the
 capture, launching a graph, starting another capture and destroying the
 device. Use C<copy_from> and C<copy_to> with a

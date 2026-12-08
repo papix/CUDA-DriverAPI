@@ -22,7 +22,7 @@ sub _new ($class, $ordinal) {
         resources   => {},    # resource key => [ destructor, handle ] (streams, events, host memory)
         owners      => {},    # device pointer, library or resource key => token of its object
     }, $class;
-    $self->{context} = CUDA::DriverAPI::_init($self->{ordinal});
+    $self->{context} = CUDA::DriverAPI::Memory::_at_caller(sub { CUDA::DriverAPI::_init($self->{ordinal}) });
     $self->{pid}     = $$;
     return $self;
 }
@@ -117,6 +117,8 @@ sub managed_buffer ($self, %args) {
 # cuLink input types (CUjitInputType) and the file extensions that select them.
 my %LINK_INPUT     = (cubin => 0,       ptx => 1,     fatbin => 2,        object => 3,        library => 4);
 my %LINK_EXTENSION = (cubin => 'cubin', ptx => 'ptx', fatbin => 'fatbin', o      => 'object', a       => 'library');
+my %LINK_MAGIC =
+    (object => [ qr/\A\x7fELF/, q{an ELF object file} ], library => [ qr/\A!<arch>\n/, q{an ar archive} ]);
 
 sub link_code ($self, $inputs, %args) {
     _check_keys(\%args);
@@ -148,10 +150,27 @@ sub link_code ($self, $inputs, %args) {
             my ($ext) = $input->{file} =~ /\.(\w+)\z/;
             my $type = $LINK_EXTENSION{ lc($ext // '') }
                 // Carp::croak("Cannot tell the type of $input->{file} (expected .ptx, .cubin, .fatbin, .o or .a)");
+            if (my $magic = $LINK_MAGIC{$type}) {
+                open my $fh, '<:raw', $input->{file} or Carp::croak("Cannot read $input->{file}: $!");
+                read $fh, my $head, 8;
+                close $fh;
+
+                # A thin archive names its members by path, which only works
+                # for a file.
+                Carp::croak("$input->{file} is not $magic->[1]")
+                    unless ($head // q{}) =~ $magic->[0] || ($type eq 'library' && ($head // q{}) eq "!<thin>\n");
+            }
             push @entries, [ $LINK_INPUT{$type}, $input->{file}, $input->{file}, 1 ];
         }
         else {
             Carp::croak("Link input $i is empty") unless length $input->{ $kinds[0] };
+            _check_c_string($input->{name}, 'The name');
+
+            # The driver silently links nothing from data that is not an
+            # object file or archive.
+            my $magic = $LINK_MAGIC{ $kinds[0] };
+            Carp::croak("Link input $i is not $magic->[1]")
+                if $magic && $input->{ $kinds[0] } !~ $magic->[0];
             push @entries, [ $LINK_INPUT{ $kinds[0] }, $input->{ $kinds[0] }, $input->{name} // "input$i", 0 ];
         }
     }
@@ -170,7 +189,9 @@ sub _compile_relocatable ($self, $input) {
     Carp::croak("Unknown link input key: @unknown") if @unknown;
     my $options = $input->{options} // [];
     Carp::croak("options must be an array reference") unless ref $options eq 'ARRAY';
-    Carp::croak("The source cannot contain a NUL byte") if $input->{source} =~ /\0/;
+    _check_c_string($input->{source}, 'The source');
+    _check_c_string($input->{name},   'The name');
+    _check_c_string($_,               'An option') for @$options;
 
     my @options = (@$options, '--relocatable-device-code=true');
     push @options, $self->_default_arch =~ s/=sm_/=compute_/r
@@ -242,6 +263,7 @@ sub with_stream ($self, $stream, $code) {
     Carp::croak("Expected a CUDA::DriverAPI::Stream")
         unless blessed $stream && $stream->isa('CUDA::DriverAPI::Stream');
     Carp::croak("Expected a code reference") unless ref $code eq 'CODE';
+    $self->_context;    # croaks once destroyed or in a forked child
     $stream->_handle_for($self);
 
     local $CURRENT_STREAM{ $self->{ordinal} } = $stream;
@@ -254,7 +276,6 @@ sub current_stream ($self) {
 
 sub compile ($self, $source, %args) {
     Carp::croak("The source is required") unless defined $source;
-    Carp::croak("The source cannot contain a NUL byte") if $source =~ /\0/;
     _check_keys(\%args, qw(name options name_expressions));
     my $options = $args{options} // [];
     Carp::croak("options must be an array reference") unless ref $options eq 'ARRAY';
@@ -262,8 +283,13 @@ sub compile ($self, $source, %args) {
     Carp::croak("name_expressions must be an array reference") unless ref $expressions eq 'ARRAY';
     for my $expression (@$expressions) {
         Carp::croak("Invalid name expression: " . ($expression // 'undef'))
-            unless defined $expression && !ref $expression && length $expression && $expression !~ /\0/;
+            unless defined $expression && !ref $expression && length $expression;
+        _check_c_string($expression, 'A name expression');
     }
+    _check_c_string($source,     'The source');
+    _check_c_string($args{name}, 'The name');
+    _check_c_string($_,          'An option') for @$options;
+    my $ctx = $self->_context;    # before the compile, which takes a while
 
     my @options = @$options;
     push @options, $self->_default_arch
@@ -275,7 +301,8 @@ sub compile ($self, $source, %args) {
     my ($image, $log, $lowered) =
         CUDA::DriverAPI::_compile($source, $args{name} // 'kernel.cu', \@options, $expressions);
     my %lowered = map { $expressions->[$_] => $lowered->[$_] } 0 .. $#$expressions;
-    return $self->_program(CUDA::DriverAPI::_load_library_data($self->_context, $image), $image, $log, \%lowered);
+    my $library = CUDA::DriverAPI::Memory::_at_caller(sub { CUDA::DriverAPI::_load_library_data($ctx, $image) });
+    return $self->_program($library, $image, $log, \%lowered);
 }
 
 sub load ($self, $image, %args) {
@@ -297,6 +324,7 @@ sub load_file ($self, $path, %args) {
 sub _lowered_names ($names) {
     $names //= {};
     Carp::croak("lowered_names must be a hash reference") unless ref $names eq 'HASH';
+    _check_c_string($names->{$_}, "The lowered name of $_") for sort keys %$names;
     return {%$names};
 }
 
@@ -389,6 +417,13 @@ sub _initialize ($buffer, $data) {
     my $error = $@;
     eval { $buffer->free; 1 } or undef;    # report the write error, not a failure to free
     die $error;
+}
+
+# A string that reaches the driver or NVRTC as a C string would be cut at a
+# NUL byte.
+sub _check_c_string ($value, $what) {
+    Carp::croak("$what cannot contain a NUL byte") if defined $value && !ref $value && $value =~ /\0/;
+    return;
 }
 
 # The length of byte data; wide characters croak at the caller's line.
@@ -597,7 +632,9 @@ The product name, e.g. C<NVIDIA GeForce RTX 4070 SUPER>.
 
 =item C<< $dev->compute_capability >>
 
-C<($major, $minor)>, e.g. C<(8, 9)>.
+C<($major, $minor)>, e.g. C<(8, 9)>. Call this and the other methods
+returning a pair (C<memory_info>, C<stream_priority_range>) in list context:
+in scalar context they return the last number only.
 
 =item C<< $dev->total_memory >>
 
@@ -771,7 +808,11 @@ A C<source> is compiled with C<--relocatable-device-code=true>, to PTX for
 the device's architecture unless C<options> choose one. A C<file> is typed by
 its extension (C<.ptx>, C<.cubin>, C<.fatbin>, C<.o>, C<.a>), so
 F<libcudadevrt.a> of the toolkit can be added for dynamic parallelism.
-C<name> is used in messages. A link error dies with a
+C<cubin>, C<object> and C<library> inputs must hold relocatable device code
+(compiled with C<--relocatable-device-code=true> or C<nvcc -dc>): the
+C<image> of an ordinary C<compile> or of another link cannot be linked again.
+C<name> (not for a C<file>) is used in messages; C<options> apply to a
+C<source> only. A link error dies with a
 L<CUDA::DriverAPI::Error> whose C<log> holds the linker output.
 
 =back

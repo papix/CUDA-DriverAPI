@@ -189,6 +189,35 @@ subtest 'events inside a capture are kept, each object once' => sub {
     ok lives {
         $stream->capture(sub { $stream->wait_for($dev->event) })
     }, 'a never recorded event is fine';
+
+    my $timing;
+    $stream->capture(
+        sub {
+            $start->record;
+            $end->record;
+            $timing = dies { $end->elapsed_since($start) };
+        }
+    );
+    like $timing, qr/The event was recorded during a capture, which records no timing/, 'no timing inside a capture';
+};
+
+subtest 'leaving the capture code with next ends the capture' => sub {
+    my $stream = $dev->stream;
+    my $data   = $dev->buffer(size => 4 * $n)->fill(0);
+    my $victim = $dev->buffer(size => 16);
+    my $ptr    = $victim->ptr;
+    for my $round (1) {
+        no warnings 'exiting';
+        $stream->capture(sub { $add->launch(%all, args => [ $data, $n, 1 ]); $victim->free; next });
+    }
+    ok lives { $stream->synchronize; $dev->synchronize }, 'the stream and the device work again';
+    ok !exists $dev->{allocations}{$ptr},                 'the deferred free ran';
+    is $data->read_array(type => 'i32', dims => [1]), [0], 'nothing captured ran';
+    ok lives {
+        $stream->capture(sub { $add->launch(%all, args => [ $data, $n, 1 ]) })->launch(stream => $stream)
+    }, 'the stream can capture again';
+    $stream->synchronize;
+    is $data->read_array(type => 'i32', dims => [1]), [1];
 };
 
 subtest 'buffers freed during a capture are freed after it' => sub {
@@ -398,6 +427,15 @@ CUDA
     like dies { $dev->link_code([ { ptx => '' } ]) },                qr/Link input 0 is empty/;
     like dies { $dev->link_code([ { file => "$file.txt" } ]) },      qr/No such file/;
     like dies { $dev->link_code([ { source => 'x', arch => 1 } ]) }, qr/Unknown key in link input 0: arch/;
+
+    # The driver links nothing from data that is not an object or archive,
+    # without an error.
+    like dies { $dev->link_code([ { object  => 'garbage' } ]) }, qr/Link input 0 is not an ELF object file/;
+    like dies { $dev->link_code([ { library => 'garbage' } ]) }, qr/Link input 0 is not an ar archive/;
+    my $fake = File::Temp->new(SUFFIX => '.o');
+    print {$fake} 'garbage';
+    close $fake;
+    like dies { $dev->link_code([ { file => "$fake" } ]) }, qr/\Q$fake\E is not an ELF object file/;
 };
 
 subtest 'managed memory' => sub {
