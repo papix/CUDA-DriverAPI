@@ -1,6 +1,7 @@
 use v5.40;
 use Test2::V0;
 
+use Config     ();
 use File::Temp ();
 use POSIX      ();
 use CUDA::DriverAPI;
@@ -87,6 +88,15 @@ subtest 'numbers that C types cannot hold are refused' => sub {
     like dies { $huge->read(size => '18446744073709551615') }, qr/Cannot allocate 18446744073709551615 bytes/;
     like dies { $huge->read(size => '4611686018427387904') },
         qr/Out of memory: cannot allocate 4611686018427387904 bytes/, 'more than the host has';
+    like dies { $huge->read_array(type => 'u8', dims => ['4611686018427387904']) },
+        qr/Out of memory: cannot allocate 4611686018427387904 bytes for the data read/, 'read_array too';
+    like dies { $huge->read_array(type => 'u64', dims => ['2305843009213693952']) },
+        qr/Array is too large/, 'and its byte count does not wrap';
+
+    like dies { $scale->max_active_blocks(block => 32, shared => 4294967296) },
+        qr/Invalid shared memory size: 4294967296/;
+    like dies { $scale->suggested_block_size(shared => 4294967296) }, qr/Invalid shared memory size: 4294967296/;
+    ok lives { $scale->max_active_blocks(block => 32, shared => 0) }, 'within range';
 };
 
 subtest 'string arguments' => sub {
@@ -178,6 +188,31 @@ subtest 'state checks' => sub {
         qr/Element \[1\]\[1\] of into is read-only/;
     is $fixed->[0], [ 9, 9 ], 'also with a read-only element';
 
+    # A read-only array of the right length is filled in place.
+    my @readonly = (0, 0);
+    Internals::SvREADONLY(@readonly, 1);
+    is $buffer->read_array(type => 'i32', dims => [2], into => \@readonly), [ 1, 2 ], 'read-only array';
+    is \@readonly,                                                          [ 1, 2 ], 'filled';
+    my @short = (0);
+    Internals::SvREADONLY(@short, 1);
+    like dies { $buffer->read_array(type => 'i32', dims => [2], into => \@short) },
+        qr/Modification of a read-only array in into/, 'but not resized';
+    my @undef_row = (undef);
+    Internals::SvREADONLY($undef_row[0], 1);
+    like dies { $buffer->read_array(type => 'i32', dims => [ 1, 2 ], into => \@undef_row) },
+        qr/Element \[0\] of into is read-only/, 'nor a read-only undef row replaced';
+    my @sparse;
+    $sparse[1] = 0;
+    Internals::SvREADONLY(@sparse, 1);
+    like dies { $buffer->read_array(type => 'i32', dims => [2], into => \@sparse) },
+        qr/Element \[0\] of into is read-only/, 'nor a missing element stored';
+    is \@sparse, [ undef, 0 ], 'untouched';
+    my @rows;
+    $rows[1] = [ 0, 0 ];
+    Internals::SvREADONLY(@rows, 1);
+    like dies { $buffer->read_array(type => 'i32', dims => [ 2, 2 ], into => \@rows) },
+        qr/Element \[0\] of into is read-only/, 'also a missing row';
+
     # f32 from an integer beyond 2**53 rounds once.
     my $big = 1152921573326323713;    # 2**60 + 2**36 + 1, an integer
     $buffer->write_array([$big], type => 'f32');
@@ -251,6 +286,32 @@ subtest 'a child forked inside a capture ends nothing' => sub {
     is $?,                                                                    0,  'the child exited cleanly';
     is do { local $/; open my $fh, '<', $stderr->filename or die $!; <$fh> }, '', 'nothing on its STDERR';
     ok lives { $graph->launch(stream => $stream); $stream->synchronize }, 'the parent\'s capture is intact';
+};
+
+subtest 'threads started inside with_stream or capture' => sub {
+    skip_all 'no ithreads' unless $Config::Config{useithreads} && eval { require threads; 1 };
+    my $work = sub {
+        threads->create(
+            sub {
+                my $d = CUDA::DriverAPI->device;
+                my $r = eval {
+                    my $b = $d->buffer(size => 4);
+                    $b->fill(0);
+                    join ',', defined $d->current_stream ? 'stream' : 'none', unpack 'i', $b->read;
+                };
+                $r // $@;
+            }
+        )->join;
+    };
+    is $dev->with_stream($dev->stream, $work), 'none,0', 'no current stream in the thread';
+
+    # The driver refuses context-wide synchronization from any thread during
+    # a capture, so the thread keeps the capture's restrictions.
+    my $result;
+    ok lives {
+        $dev->stream->capture(sub { $result = $work->() })
+    }, 'the capture survives';
+    like $result, qr/Allocating is not allowed during a capture/;
 };
 
 done_testing;

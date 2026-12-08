@@ -244,24 +244,31 @@ set_buffer_length(pTHX_ SV *sv, size_t len)
     *SvEND(sv) = '\0';
 }
 
+/* Perl aborts the process when an allocation fails, so a size that cannot
+ * be allocated croaks first instead (len + 1 must not wrap). */
+static void
+check_allocatable(pTHX_ size_t len, const char *what)
+{
+    void *probe;
+
+    if (len >= (size_t)SSize_t_MAX)
+        croak("Cannot allocate %" UVuf " bytes for %s", (UV)len, what);
+    if (len == 0)
+        return;
+    probe = malloc(len + 1);
+    if (!probe)
+        croak("Out of memory: cannot allocate %" UVuf " bytes for %s", (UV)len, what);
+    free(probe);
+}
+
 /* Empty mortal byte string with room for len bytes plus a trailing NUL;
- * mortal so that a croak before it is returned does not leak it. Perl
- * aborts the process when an allocation fails, so a size that cannot be
- * allocated croaks first instead (newSV adds 1 for the NUL, which must not
- * wrap). */
+ * mortal so that a croak before it is returned does not leak it. */
 static SV *
 new_buffer(pTHX_ size_t len)
 {
     SV *sv;
 
-    if (len >= (size_t)SSize_t_MAX)
-        croak("Cannot allocate %" UVuf " bytes for a Perl string", (UV)len);
-    if (len > 0) {
-        void *probe = malloc(len + 1);
-        if (!probe)
-            croak("Out of memory: cannot allocate %" UVuf " bytes for a Perl string", (UV)len);
-        free(probe);
-    }
+    check_allocatable(aTHX_ len, "a Perl string");
     sv = sv_2mortal(newSV(len ? len : 1));
 
     SvPOK_only(sv);
@@ -651,23 +658,28 @@ check_level(pTHX_ AV *av, int level, int rank, const size_t *dims, size_t *path)
 {
     SSize_t i, n;
 
-    if (SvREADONLY(av)) {
-        croak("Modification of a read-only array in into%s", level ? format_path(aTHX_ path, level) : "");
-    }
     if (SvMAGICAL(av)) {
         return;
     }
     n = AvFILLp(av) + 1;
+
+    /* A read-only array can still be filled in place at its own length. */
+    if (SvREADONLY(av) && (size_t)n != dims[level]) {
+        croak("Modification of a read-only array in into%s", level ? format_path(aTHX_ path, level) : "");
+    }
     if ((size_t)n > dims[level]) {
         n = (SSize_t)dims[level];
     }
     for (i = 0; i < n; i++) {
         SV *sv = AvARRAY(av)[i];
 
+        path[level] = (size_t)i;
+        if (!sv && SvREADONLY(av)) {    /* a missing element cannot be stored */
+            croak("Element %s of into is read-only", format_path(aTHX_ path, level + 1));
+        }
         if (!sv || SvMAGICAL(sv)) {
             continue;
         }
-        path[level] = (size_t)i;
         if (level == rank - 1) {
             if (SvREADONLY(sv)) {
                 croak("Element %s of into is read-only", format_path(aTHX_ path, level + 1));
@@ -675,6 +687,9 @@ check_level(pTHX_ AV *av, int level, int rank, const size_t *dims, size_t *path)
             continue;
         }
         if (!SvOK(sv)) {
+            if (SvREADONLY(sv)) {
+                croak("Element %s of into is read-only", format_path(aTHX_ path, level + 1));
+            }
             continue;
         }
         if (!SvROK(sv) || SvTYPE(SvRV(sv)) != SVt_PVAV) {
@@ -1560,6 +1575,7 @@ CODE:
         staging = INT2PTR(char *, SvUV(src_ptr));
     }
     else {
+        check_allocatable(aTHX_ bytes, "the data read");
         Newx(staging, bytes ? bytes : 1, char);
         SAVEFREEPV(staging);
         if (bytes) {

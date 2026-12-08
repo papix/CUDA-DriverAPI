@@ -386,6 +386,12 @@ sub DESTROY ($self) {
 # otherwise each clone would free them again in DESTROY.
 sub CLONE_SKIP { return 1 }
 
+# A thread started inside with_stream gets no streams (they are not cloned).
+sub CLONE ($class) {
+    %CURRENT_STREAM = ();
+    return;
+}
+
 sub _context ($self) {
     my $ctx = $self->{context} // Carp::croak("The device has already been destroyed");
     Carp::croak("CUDA objects cannot be used in a forked child process; exec a new program to use the GPU there")

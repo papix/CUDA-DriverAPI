@@ -150,7 +150,9 @@ sub _run_deferred ($deferred) {
 # Destroys the graph of a failed capture without hiding the original error.
 sub _destroy_quietly ($ctx, $graph) {
     return unless $graph;
-    eval { CUDA::DriverAPI::_graph_destroy($ctx, $graph); 1 } or undef;    # the original error matters
+
+    # The original error matters more; nothing keeps the graph for a retry.
+    eval { CUDA::DriverAPI::_graph_destroy($ctx, $graph); 1 } or warn "\t(in cleanup) $@";
     return;
 }
 
@@ -270,7 +272,9 @@ copy queued before the capture still uses (copies captured in it have not
 run, so their host buffers stay accessible), looking up a kernel or global variable for the first time,
 queuing work on another stream, waiting for an event recorded outside the
 capture, launching a graph, starting another capture and destroying the
-device. Use C<copy_from> and C<copy_to> with a
+device. Setting a limit (C<< $dev->limit(name => $value) >>) fails in the
+driver. A Perl thread started during the capture is bound by the same
+restrictions. Use C<copy_from> and C<copy_to> with a
 L<CUDA::DriverAPI::HostBuffer> for data. Memory, code, streams and events
 released during the capture (explicitly or by going out of scope) become
 unusable at once, and are freed once it has ended. If the code dies, the

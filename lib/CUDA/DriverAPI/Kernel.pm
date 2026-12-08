@@ -71,21 +71,29 @@ sub max_dynamic_shared ($self, $bytes) {
 
 sub max_active_blocks ($self, %args) {
     CUDA::DriverAPI::Device::_check_keys(\%args, qw(block shared));
-    my $block  = _block_threads($args{block}                  // Carp::croak("block is required"));
-    my $shared = CUDA::DriverAPI::Device::_size($args{shared} // 0, 'shared memory size');
+    my $block  = _block_threads($args{block} // Carp::croak("block is required"));
+    my $shared = _shared_size($args{shared});
     my $device = $self->{program}->_device;
     return CUDA::DriverAPI::_occupancy_max_blocks($device->_context, $self->{function}, $block, $shared);
 }
 
 sub suggested_block_size ($self, %args) {
     CUDA::DriverAPI::Device::_check_keys(\%args, qw(shared max_block));
-    my $shared = CUDA::DriverAPI::Device::_size($args{shared}    // 0, 'shared memory size');
+    my $shared = _shared_size($args{shared});
     my $limit  = CUDA::DriverAPI::Device::_size($args{max_block} // 0, 'block size limit');
     Carp::croak("Invalid block size limit: $limit") if $limit > $INT_MAX;
     my $device = $self->{program}->_device;
     my ($min_grid, $block) =
         CUDA::DriverAPI::_occupancy_block_size($device->_context, $self->{function}, $shared, $limit);
     return wantarray ? ($min_grid, $block) : $block;
+}
+
+# Dynamic shared memory is an unsigned int in a launch; the occupancy
+# functions take a size_t but truncate it.
+sub _shared_size ($shared) {
+    $shared = CUDA::DriverAPI::Device::_size($shared // 0, 'shared memory size');
+    Carp::croak("Invalid shared memory size: $shared") if $shared > $MAX_DIM;
+    return $shared;
 }
 
 # The number of threads in a block given as a number or 1 to 3 sizes.

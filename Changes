@@ -35,7 +35,8 @@ Revision history for Perl extension CUDA-DriverAPI
       driver linked nothing from them without an error, and documents
       that linked inputs must be relocatable code
     - read_array(into => ...) checks the shape of the array and its
-      read-only elements before changing it
+      read-only elements before changing it (a read-only array of the
+      right length is still filled in place)
     - read_array(into => $ndarray) croaks instead of detaching a PDL
       slice whose dims differ from the requested ones
     - An f32 from an integer beyond 2**53, as a number or a string
@@ -47,8 +48,18 @@ Revision history for Perl extension CUDA-DriverAPI
     - Documentation: methods returning a pair (driver_version,
       compute_capability, memory_info, ...) need list context; capture and
       host buffers; xt/perlcritic.t skips without Test::Perl::Critic
-    - Reading more than a Perl string can hold croaks instead of aborting
-      the process, and the requested size no longer wraps
+    - Reading more than a Perl string can hold (read, and read_array's
+      staging copy) croaks instead of aborting the process, and the
+      requested size no longer wraps
+    - A Perl thread started inside Device->with_stream uses no current
+      stream; its launches failed with "stream must be a
+      CUDA::DriverAPI::Stream"
+    - max_active_blocks and suggested_block_size croak for shared memory
+      sizes beyond 2**32-1, which the driver truncated
+    - A graph that cannot be destroyed after a failed capture warns
+    - Build.PL saves an absolute CUDA_HOME without a trailing slash;
+      author/check-driver-abi.pl ignores an empty CUDA_HOME; the eg/
+      scripts check n and ignore an empty XDG_CACHE_HOME
     - Device ordinals, numeric attribute and limit names, stream priorities,
       pointers and sizes beyond their C types croak instead of wrapping
       (device("4294967296") was device 0)
