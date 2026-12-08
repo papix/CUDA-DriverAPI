@@ -16,6 +16,30 @@ Revision history for Perl extension CUDA-DriverAPI
     - free and release return false whenever the object was already
       unusable, as documented: also after Device->destroy and for a slice or
       global variable whose memory is gone (they returned true)
+    - Fix a crash in Stream->capture when a program used by the captured
+      work was released inside it (the graph was instantiated after the
+      code was unloaded); a buffer filled and freed inside a capture no
+      longer makes the capture fail
+    - An event recorded during a capture croaks with a clear message in
+      synchronize, is_done, elapsed_since and wait_for until it is recorded
+      again, instead of failing with CUDA_ERROR_INVALID_VALUE; waiting
+      inside a capture for an event recorded outside it croaks
+    - Reading more than a Perl string can hold croaks instead of aborting
+      the process, and the requested size no longer wraps
+    - Device ordinals, numeric attribute and limit names, stream priorities,
+      pointers and sizes beyond their C types croak instead of wrapping
+      (device("4294967296") was device 0)
+    - link_code(file => $path) finds paths with non-ASCII characters
+    - Without cuFuncGetParamInfo (drivers before CUDA 12.4), kernel
+      arguments shorter than their parameter are padded with zeros instead
+      of being read past their end (their number still cannot be checked)
+    - Wide characters in byte data, load and link_code croak at the
+      caller's line; compile(undef) croaks; NUL bytes in a source, name
+      expression, kernel or variable name croak instead of truncating it; Stream->record
+      checks its argument; write(undef) croaks instead of warning; an
+      array element type with trailing characters ("u8\0x") is unknown
+    - The forked-child error suggests exec instead of creating a device,
+      which the driver refuses; load documents that images must be trusted
     - Documentation: Error->log and description, the full list of what a
       capture refuses, copy and typed fill restrictions, launch's
       cooperative and the array methods' stream option in the headers,

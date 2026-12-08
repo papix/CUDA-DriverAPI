@@ -16,6 +16,10 @@ my @TYPES  = (sort(keys %FORMAT), 'bytes');
 my $MAX_DIM = 4294967295;
 my $INT_MAX = 2147483647;    # the C int parameters of the occupancy and attribute calls
 
+# The largest size of all kernel parameters together (CUDA 12.1 and later;
+# 4096 bytes before).
+my $MAX_PARAM_BYTES = 32764;
+
 # Created by CUDA::DriverAPI::Program->kernel. Keeps its program alive.
 sub _new ($class, $program, $name, $function, $sizes, $signature) {
     my $self = bless { program => $program, name => $name, function => $function, sizes => $sizes }, $class;
@@ -170,6 +174,12 @@ sub _launch ($self, $config, $values, $stream, $cooperative = false) {
                 unless $length == $sizes->[$i];
         }
     }
+    else {
+        # Without parameter sizes (drivers before CUDA 12.4), pad each
+        # argument with zeros to the largest parameter size, so that a short
+        # one is not read past its end.
+        $_ .= "\0" x ($MAX_PARAM_BYTES - length) for grep { length $_ < $MAX_PARAM_BYTES } @packed;
+    }
 
     CUDA::DriverAPI::_launch(
         $device->_context,
@@ -210,7 +220,10 @@ sub _pack_value ($device, $name, $i, $type, $value) {
     if ($type eq 'ptr') {
         return pack 'Q', $value->_kernel_ptr($device) if _is_buffer($value);
         Carp::croak("Argument $i of $name must be a buffer or a device pointer")
-            unless defined $value && !ref $value && $value =~ /\A[0-9]+\z/;
+            unless defined $value
+            && !ref $value
+            && $value =~ /\A[0-9]+\z/
+            && CUDA::DriverAPI::Memory::_digits_at_most($value, $CUDA::DriverAPI::Memory::U64_MAX);
         return pack 'Q', $value;
     }
     if ($type eq 'bytes') {
@@ -352,6 +365,8 @@ A buffer must not be freed and must belong to the same device (any device
 object for the same ordinal, as they share the primary context). When the
 driver can report the kernel's parameters (CUDA 12.4 or later), the number of
 arguments and the size of each are checked against them before the launch,
-and a signature is checked when the kernel is looked up.
+and a signature is checked when the kernel is looked up. With an older
+driver nothing is checked: pass exactly the kernel's parameters (shorter
+arguments are padded with zero bytes).
 
 =cut

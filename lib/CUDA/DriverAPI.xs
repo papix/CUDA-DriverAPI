@@ -245,11 +245,24 @@ set_buffer_length(pTHX_ SV *sv, size_t len)
 }
 
 /* Empty mortal byte string with room for len bytes plus a trailing NUL;
- * mortal so that a croak before it is returned does not leak it. */
+ * mortal so that a croak before it is returned does not leak it. Perl
+ * aborts the process when an allocation fails, so a size that cannot be
+ * allocated croaks first instead (newSV adds 1 for the NUL, which must not
+ * wrap). */
 static SV *
 new_buffer(pTHX_ size_t len)
 {
-    SV *sv = sv_2mortal(newSV(len ? len : 1));
+    SV *sv;
+
+    if (len >= (size_t)SSize_t_MAX)
+        croak("Cannot allocate %" UVuf " bytes for a Perl string", (UV)len);
+    if (len > 0) {
+        void *probe = malloc(len + 1);
+        if (!probe)
+            croak("Out of memory: cannot allocate %" UVuf " bytes for a Perl string", (UV)len);
+        free(probe);
+    }
+    sv = sv_2mortal(newSV(len ? len : 1));
 
     SvPOK_only(sv);
     set_buffer_length(aTHX_ sv, 0);
@@ -1071,9 +1084,17 @@ PPCODE:
         }
         av = (AV *)SvRV(*entry);
         types[i] = (CUjitInputType)SvIV(*av_fetch(av, 0, FALSE));
-        datas[i] = SvPVbyte(*av_fetch(av, 1, FALSE), lengths[i]);
-        names[i] = SvPVbyte_nolen(*av_fetch(av, 2, FALSE));
         files[i] = SvTRUE(*av_fetch(av, 3, FALSE)) ? 1 : 0;
+        /* A path is passed as Perl stores it, as file tests and load_file
+         * do; data must be bytes. */
+        if (files[i]) {
+            datas[i] = SvPV(*av_fetch(av, 1, FALSE), lengths[i]);
+            names[i] = NULL;
+        }
+        else {
+            datas[i] = SvPVbyte(*av_fetch(av, 1, FALSE), lengths[i]);
+            names[i] = SvPVbyte_nolen(*av_fetch(av, 2, FALSE));
+        }
     }
 
     SET_CONTEXT(ctx);

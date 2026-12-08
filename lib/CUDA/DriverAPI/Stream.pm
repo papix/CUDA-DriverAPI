@@ -30,12 +30,18 @@ sub is_done ($self) {
 sub wait_for ($self, $event) {
     my $device = $self->_device;
     my $stream = $device->_queue($self, $event);    # the capture check first
-    CUDA::DriverAPI::_stream_wait_event($device->_context, $stream, _event_handle($event, $device));
+    my $handle = _event_handle($event, $device);
+    $event->_check_not_captured;
+    Carp::croak("During a capture, a stream can only wait for events recorded in the capture")
+        if $CUDA::DriverAPI::Graph::KEEP && $event->{recorded};
+    CUDA::DriverAPI::_stream_wait_event($device->_context, $stream, $handle);
     return $self;
 }
 
 sub record ($self, $event = undef) {
     my $device = $self->_device;
+    Carp::croak("Expected a CUDA::DriverAPI::Event")
+        if defined $event && !(blessed $event && $event->isa('CUDA::DriverAPI::Event'));
     $event //= $device->event;
     $event->record($self);
     return $event;
@@ -59,6 +65,7 @@ sub capture ($self, $code) {
         local $CUDA::DriverAPI::Graph::KEEP           = \%keep;
         local $CUDA::DriverAPI::Graph::CAPTURE_STREAM = $self->{handle};
         local $CUDA::DriverAPI::Graph::COPIED         = \%copied;
+        local $CUDA::DriverAPI::Graph::CAPTURE_ID     = CUDA::DriverAPI::Graph::_next_capture_id();
         $device->with_stream($self, $code);
     }
     catch ($e) {
@@ -74,6 +81,19 @@ sub capture ($self, $code) {
         $error //= $e;
     }
     undef $CUDA::DriverAPI::Graph::DEFERRED;
+
+    # Instantiate before running the deferred releases: the graph still
+    # points at the memory and code they free, and instantiating a graph
+    # whose code is unloaded crashes the driver.
+    my $exec;
+    unless (defined $error) {
+        try {
+            $exec = CUDA::DriverAPI::_graph_instantiate($ctx, $graph);
+        }
+        catch ($e) {
+            $error = $e;
+        }
+    }
     for my $release (splice @deferred) {
 
         # A failed free keeps its record, and destroy retries it. Report it
@@ -87,14 +107,6 @@ sub capture ($self, $code) {
         die $error;
     }
 
-    my $exec;
-    try {
-        $exec = CUDA::DriverAPI::_graph_instantiate($ctx, $graph);
-    }
-    catch ($e) {
-        _destroy_quietly($ctx, $graph);
-        die $e;
-    }
     my $handles = [ $graph, $exec ];
     my $key     = "graph:$exec";
     return CUDA::DriverAPI::Graph->_new(
@@ -217,8 +229,9 @@ up) beforehand.
 These croak: allocating, synchronizing, querying a stream or event
 (C<is_done>), copying from or to Perl data, accessing a host buffer that a
 copy still uses, looking up a kernel or global variable for the first time,
-queuing work on another stream, launching a graph, starting another capture
-and destroying the device. Use C<copy_from> and C<copy_to> with a
+queuing work on another stream, waiting for an event recorded outside the
+capture, launching a graph, starting another capture and destroying the
+device. Use C<copy_from> and C<copy_to> with a
 L<CUDA::DriverAPI::HostBuffer> for data. Memory, code, streams and events
 released during the capture (explicitly or by going out of scope) become
 unusable at once, and are freed once it has ended. If the code dies, the

@@ -21,6 +21,11 @@ our $COPIED;
 # Releases requested during a capture, run once it has ended.
 our $DEFERRED;
 
+# A number for each capture, so that an event knows which capture recorded it.
+our $CAPTURE_ID = 0;
+my $captures = 0;
+sub _next_capture_id { return ++$captures }
+
 # Created by CUDA::DriverAPI::Stream->capture.
 sub _new ($class, $device, $handles, $key, $token, $keep, $copied) {
     return bless {
@@ -147,7 +152,9 @@ The graph keeps the programs and buffers used by the recorded work alive, and
 C<launch> croaks if one of them was freed or released explicitly.
 
 Events recorded during the capture order the replayed work but carry no
-timing; to time a graph, record events on the stream around C<launch>.
+timing, and cannot be waited for or queried outside the capture until they
+are recorded again; to time a graph, record events on the stream around
+C<launch>.
 
 =head1 METHODS
 

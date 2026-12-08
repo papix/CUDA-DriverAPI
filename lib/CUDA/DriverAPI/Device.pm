@@ -9,7 +9,10 @@ our $VERSION = "v0.0.1";
 # and tracks what was allocated or loaded through it, so that destroy can
 # release everything.
 sub _new ($class, $ordinal) {
-    Carp::croak("Invalid device ordinal: $ordinal") unless defined $ordinal && $ordinal =~ /\A[0-9]+\z/;
+    Carp::croak("Invalid device ordinal: " . ($ordinal // 'undef'))
+        unless defined $ordinal
+        && $ordinal =~ /\A[0-9]+\z/
+        && CUDA::DriverAPI::Memory::_digits_at_most($ordinal, $CUDA::DriverAPI::Memory::INT_MAX);
 
     my $self = bless {
         ordinal     => 0 + $ordinal,
@@ -76,8 +79,7 @@ sub buffer ($self, %args) {
     Carp::croak("Specify exactly one of data or size") unless defined($data) xor defined($size);
     _check_keys(\%args, qw(data size));
 
-    $size //= CUDA::DriverAPI::_byte_length($data);
-    $size = _size($size, 'buffer size');
+    $size = _size($size // _byte_length($data), 'buffer size');
 
     # The driver allocates nothing for 0 bytes. An empty buffer gets one byte
     # behind its pointer, but every size-checked method sees 0 bytes.
@@ -104,7 +106,7 @@ sub managed_buffer ($self, %args) {
     _check_keys(\%args, qw(data size));
     Carp::croak("The device does not support managed memory") unless $self->attribute('managed_memory');
 
-    $size = _size($size // CUDA::DriverAPI::_byte_length($data), 'buffer size');
+    $size = _size($size // _byte_length($data), 'buffer size');
     my $ptr = CUDA::DriverAPI::_managed_alloc($self->_context, $size == 0 ? 1 : $size);
     $self->{allocations}{$ptr} = $size;    # freed with cuMemFree like other buffers
     my $buffer = CUDA::DriverAPI::Buffer->_new($self, $ptr, $size, token => $self->_own($ptr));
@@ -154,9 +156,10 @@ sub link_code ($self, $inputs, %args) {
         }
     }
 
-    my ($image, $log) = CUDA::DriverAPI::_link($self->_context, \@entries);
+    my $ctx = $self->_context;
+    my ($image, $log) = @{ CUDA::DriverAPI::Memory::_at_caller(sub { [ CUDA::DriverAPI::_link($ctx, \@entries) ] }) };
     push @logs, $log if length $log;
-    return $self->_program(CUDA::DriverAPI::_load_library_data($self->_context, $image), $image, join("\n", @logs), {});
+    return $self->_program(CUDA::DriverAPI::_load_library_data($ctx, $image), $image, join("\n", @logs), {});
 }
 
 # Source for link: relocatable device code (-rdc), as PTX for the device's
@@ -167,6 +170,7 @@ sub _compile_relocatable ($self, $input) {
     Carp::croak("Unknown link input key: @unknown") if @unknown;
     my $options = $input->{options} // [];
     Carp::croak("options must be an array reference") unless ref $options eq 'ARRAY';
+    Carp::croak("The source cannot contain a NUL byte") if $input->{source} =~ /\0/;
 
     my @options = (@$options, '--relocatable-device-code=true');
     push @options, $self->_default_arch =~ s/=sm_/=compute_/r
@@ -182,7 +186,7 @@ sub host_buffer ($self, %args) {
     Carp::croak("Specify exactly one of data or size") unless defined($data) xor defined($size);
     _check_keys(\%args, qw(data size));
 
-    $size = _size($size // CUDA::DriverAPI::_byte_length($data), 'buffer size');
+    $size = _size($size // _byte_length($data), 'buffer size');
     my $ptr = CUDA::DriverAPI::_host_alloc($self->_context, $size);
     my $key = "host:$ptr";
     my $buffer =
@@ -199,7 +203,9 @@ my $CU_EVENT_DISABLE_TIMING = 0x2;
 sub stream ($self, %args) {
     _check_keys(\%args, qw(priority non_blocking));
     my $priority = $args{priority} // 0;
-    Carp::croak("Invalid priority: $priority") unless $priority =~ /\A-?[0-9]+\z/;
+    Carp::croak("Invalid priority: $priority")
+        unless $priority =~ /\A(-?)([0-9]+)\z/
+        && CUDA::DriverAPI::Memory::_digits_at_most($2, $1 ? '2147483648' : $CUDA::DriverAPI::Memory::INT_MAX);
 
     my $non_blocking = $args{non_blocking} ? true : false;
     my $handle =
@@ -247,6 +253,8 @@ sub current_stream ($self) {
 }
 
 sub compile ($self, $source, %args) {
+    Carp::croak("The source is required") unless defined $source;
+    Carp::croak("The source cannot contain a NUL byte") if $source =~ /\0/;
     _check_keys(\%args, qw(name options name_expressions));
     my $options = $args{options} // [];
     Carp::croak("options must be an array reference") unless ref $options eq 'ARRAY';
@@ -254,7 +262,7 @@ sub compile ($self, $source, %args) {
     Carp::croak("name_expressions must be an array reference") unless ref $expressions eq 'ARRAY';
     for my $expression (@$expressions) {
         Carp::croak("Invalid name expression: " . ($expression // 'undef'))
-            unless defined $expression && !ref $expression && length $expression;
+            unless defined $expression && !ref $expression && length $expression && $expression !~ /\0/;
     }
 
     my @options = @$options;
@@ -274,7 +282,9 @@ sub load ($self, $image, %args) {
     _check_keys(\%args, qw(lowered_names));
     Carp::croak("The image is empty") unless defined $image && length $image;
     my $lowered = _lowered_names($args{lowered_names});
-    return $self->_program(CUDA::DriverAPI::_load_library_data($self->_context, $image), $image, '', $lowered);
+    my $ctx     = $self->_context;
+    my $library = CUDA::DriverAPI::Memory::_at_caller(sub { CUDA::DriverAPI::_load_library_data($ctx, $image) });
+    return $self->_program($library, $image, '', $lowered);
 }
 
 sub load_file ($self, $path, %args) {
@@ -350,7 +360,7 @@ sub CLONE_SKIP { return 1 }
 
 sub _context ($self) {
     my $ctx = $self->{context} // Carp::croak("The device has already been destroyed");
-    Carp::croak("CUDA objects cannot be used in a forked child process; call CUDA::DriverAPI->device there")
+    Carp::croak("CUDA objects cannot be used in a forked child process; exec a new program to use the GPU there")
         unless $self->_in_owner_process;
     return $ctx;
 }
@@ -363,7 +373,11 @@ sub _in_owner_process ($self) {
 # number given directly for a name newer than the module.
 sub _constant ($table, $what, $name) {
     Carp::croak("A $what name is required") unless defined $name;
-    return 0 + $name if $name =~ /\A[0-9]+\z/;
+    if ($name =~ /\A[0-9]+\z/) {
+        Carp::croak("Unknown $what: $name")
+            unless CUDA::DriverAPI::Memory::_digits_at_most($name, $CUDA::DriverAPI::Memory::INT_MAX);
+        return 0 + $name;
+    }
     return $table->{$name} // Carp::croak("Unknown $what: $name");
 }
 
@@ -377,6 +391,11 @@ sub _initialize ($buffer, $data) {
     die $error;
 }
 
+# The length of byte data; wide characters croak at the caller's line.
+sub _byte_length ($data) {
+    return CUDA::DriverAPI::Memory::_at_caller(sub { CUDA::DriverAPI::_byte_length($data) });
+}
+
 # One helper for unknown named arguments, shared with the buffers.
 sub _check_keys ($args, @known) {
     return CUDA::DriverAPI::Memory::_check_keys($args, @known);
@@ -385,7 +404,10 @@ sub _check_keys ($args, @known) {
 # A non-negative integer without leading zeros. Large values stay strings, so
 # sizes beyond 2**53 keep every digit.
 sub _size ($value, $what) {
-    Carp::croak("Invalid $what: " . ($value // 'undef')) unless defined $value && $value =~ /\A[0-9]+\z/;
+    Carp::croak("Invalid $what: " . ($value // 'undef'))
+        unless defined $value
+        && $value =~ /\A[0-9]+\z/
+        && CUDA::DriverAPI::Memory::_digits_at_most($value, $CUDA::DriverAPI::Memory::U64_MAX);
     return $value =~ s/\A0+(?=[0-9])//r;
 }
 
@@ -726,6 +748,9 @@ cache compiled code across processes, keyed by C<compute_capability>; save
 C<< $program->lowered_names >> with it and pass them back as C<lowered_names>
 if it was compiled with C<name_expressions>. The driver loads code lazily, so
 an invalid image is reported when a kernel is first looked up in it.
+Load only images you trust: the driver takes no length and reads the sizes
+recorded in the image, so a truncated or crafted one can make it read past
+the end of the string.
 
 =item C<< $dev->load_file($path, lowered_names => \%names) >>
 
