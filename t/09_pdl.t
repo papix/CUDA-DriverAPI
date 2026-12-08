@@ -82,6 +82,11 @@ subtest 'read into a view updates its parent' => sub {
     my $parent = PDL->zeroes(PDL::float(), 4);
     $buffer->read_array(type => 'f32', dims => [2], into => $parent->slice('1:2'));
     is $parent->unpdl, [ 0, 1, 2, 0 ];
+
+    # Reshaping a view would cut it off from its parent.
+    like dies { $buffer->read_array(type => 'f32', dims => [ 1, 2 ], into => $parent->slice('0:1')) },
+        qr/into is a slice of another ndarray with dims \(2\), expected \(2 1\)/;
+    is $parent->unpdl, [ 0, 1, 2, 0 ], 'the parent is unchanged';
 };
 
 subtest 'an oversized read leaves into untouched' => sub {

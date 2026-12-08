@@ -31,6 +31,7 @@ sub device ($self) {
 
 sub kernel ($self, $name, %args) {
     Carp::croak("A kernel name is required") unless defined $name && length $name;
+    Carp::croak("A kernel name cannot contain a NUL byte") if $name =~ /\0/;
     CUDA::DriverAPI::Device::_check_keys(\%args, qw(signature));
 
     my $device = $self->_device;
@@ -50,6 +51,7 @@ sub kernel ($self, $name, %args) {
 
 sub global ($self, $name) {
     Carp::croak("A variable name is required") unless defined $name && length $name;
+    Carp::croak("A variable name cannot contain a NUL byte") if $name =~ /\0/;
     my $device = $self->_device;
     my ($ptr, $size) = @{
         $self->{globals}{$name} //= do {

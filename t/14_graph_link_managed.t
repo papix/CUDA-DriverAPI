@@ -162,12 +162,62 @@ subtest 'events inside a capture are kept, each object once' => sub {
 
     # Events recorded inside a graph carry no timing; time the launch instead.
     my ($start, $end) = map { $dev->event } 1 .. 2;
-    my $timed = $stream->capture(sub { $start->record; $add->launch(%all, args => [ $data, $n, 1 ]); $end->record });
-    like dies { $end->elapsed_since($start) }, qr/The event has not been recorded yet/, 'capturing records nothing';
+    my $timed    = $stream->capture(sub { $start->record; $add->launch(%all, args => [ $data, $n, 1 ]); $end->record });
+    my $captured = qr/The event was recorded during a capture; record it again outside one/;
+    like dies { $end->elapsed_since($start) }, $captured, 'capturing records nothing';
+    like dies { $end->synchronize },           $captured, 'synchronize refuses a captured event';
+    like dies { $end->is_done },               $captured, 'is_done too';
+    like dies { $stream->wait_for($end) },     $captured, 'and wait_for';
+    $timed->launch(stream => $stream);
+    like dies { $end->synchronize }, $captured, 'also after the graph ran';
     $start->record($stream);
     $timed->launch(stream => $stream);
     $end->record($stream)->synchronize;
     ok $end->elapsed_since($start) >= 0, 'events around a graph launch time it';
+
+    # Within its capture, a captured event orders work; an event recorded
+    # outside cannot be waited for there.
+    my $inner = $dev->event;
+    ok lives {
+        $stream->capture(sub { $inner->record; $stream->wait_for($inner) })
+    }, 'waiting for an event of the same capture';
+    like dies {
+        $stream->capture(sub { $stream->wait_for($start) })
+    }, qr/During a capture, a stream can only wait for events recorded in the capture/;
+    like dies { $inner->synchronize }, $captured, 'an event of an earlier capture stays refused';
+    ok lives { $inner->record($stream)->synchronize; $stream->wait_for($inner) }, 'until it is recorded again';
+    ok lives {
+        $stream->capture(sub { $stream->wait_for($dev->event) })
+    }, 'a never recorded event is fine';
+
+    my $timing;
+    $stream->capture(
+        sub {
+            $start->record;
+            $end->record;
+            $timing = dies { $end->elapsed_since($start) };
+        }
+    );
+    like $timing, qr/The event was recorded during a capture, which records no timing/, 'no timing inside a capture';
+};
+
+subtest 'leaving the capture code with next ends the capture' => sub {
+    my $stream = $dev->stream;
+    my $data   = $dev->buffer(size => 4 * $n)->fill(0);
+    my $victim = $dev->buffer(size => 16);
+    my $ptr    = $victim->ptr;
+    for my $round (1) {
+        no warnings 'exiting';
+        $stream->capture(sub { $add->launch(%all, args => [ $data, $n, 1 ]); $victim->free; next });
+    }
+    ok lives { $stream->synchronize; $dev->synchronize }, 'the stream and the device work again';
+    ok !exists $dev->{allocations}{$ptr},                 'the deferred free ran';
+    is $data->read_array(type => 'i32', dims => [1]), [0], 'nothing captured ran';
+    ok lives {
+        $stream->capture(sub { $add->launch(%all, args => [ $data, $n, 1 ]) })->launch(stream => $stream)
+    }, 'the stream can capture again';
+    $stream->synchronize;
+    is $data->read_array(type => 'i32', dims => [1]), [1];
 };
 
 subtest 'buffers freed during a capture are freed after it' => sub {
@@ -193,6 +243,17 @@ subtest 'buffers freed during a capture are freed after it' => sub {
     my $used   = $dev->buffer(size => 4 * $n);
     my $unsafe = $stream->capture(sub { $add->launch(%all, args => [ $used, $n, 1 ]); $used->free });
     like dies { $unsafe->launch(stream => $stream) }, qr/The buffer has already been freed/;
+
+    # The graph is instantiated before the deferred frees run: a fill of a
+    # buffer freed during the capture, or a kernel of a program released
+    # there (which crashed the driver), still makes a graph.
+    my $filled = $dev->buffer(size => 16);
+    my $refill = $stream->capture(sub { $filled->fill(1); $filled->free });
+    like dies { $refill->launch(stream => $stream) }, qr/The buffer has already been freed/;
+    my $short = $dev->compile('extern "C" __global__ void touch(int *d) { d[0] = 7; }');
+    my $touch = $short->kernel('touch', signature => ['ptr']);
+    my $gone  = $stream->capture(sub { $touch->launch(grid => 1, block => 1, args => [$data]); $short->release });
+    like dies { $gone->launch(stream => $stream) }, qr/The program has already been released/;
 
     # A deferred free that fails warns, and destroy retries it.
     my $scoped = CUDA::DriverAPI->device;
@@ -366,6 +427,15 @@ CUDA
     like dies { $dev->link_code([ { ptx => '' } ]) },                qr/Link input 0 is empty/;
     like dies { $dev->link_code([ { file => "$file.txt" } ]) },      qr/No such file/;
     like dies { $dev->link_code([ { source => 'x', arch => 1 } ]) }, qr/Unknown key in link input 0: arch/;
+
+    # The driver links nothing from data that is not an object or archive,
+    # without an error.
+    like dies { $dev->link_code([ { object  => 'garbage' } ]) }, qr/Link input 0 is not an ELF object file/;
+    like dies { $dev->link_code([ { library => 'garbage' } ]) }, qr/Link input 0 is not an ar archive/;
+    my $fake = File::Temp->new(SUFFIX => '.o');
+    print {$fake} 'garbage';
+    close $fake;
+    like dies { $dev->link_code([ { file => "$fake" } ]) }, qr/\Q$fake\E is not an ELF object file/;
 };
 
 subtest 'managed memory' => sub {
