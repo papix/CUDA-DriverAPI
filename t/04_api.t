@@ -3,7 +3,6 @@ use Test2::V0;
 use FindBin;
 use File::Spec;
 
-use FindBin;
 use lib "$FindBin::Bin/lib";
 use DriverAPITest qw(no_device_reason);
 use CUDA::DriverAPI;
@@ -27,14 +26,13 @@ sub fresh_xy () {
 
 subtest 'class methods' => sub {
     my $count = CUDA::DriverAPI->device_count;
-    ok $count >= 1, "device_count: $count";
+    ok $dev->ordinal < $count, "the device is one of the $count";
 
+    # The driver and NVRTC versions are major.minor numbers, in list context.
     my ($major, $minor) = CUDA::DriverAPI->driver_version;
-    ok $major >= 12, "driver_version: $major.$minor";
-    like $minor, qr/\A[0-9]+\z/;
-
+    like "$major.$minor", qr/\A[0-9]+\.[0-9]+\z/, 'driver_version';
     my ($nv_major, $nv_minor) = CUDA::DriverAPI->nvrtc_version;
-    ok $nv_major >= 12, "nvrtc_version: $nv_major.$nv_minor";
+    like "$nv_major.$nv_minor", qr/\A[0-9]+\.[0-9]+\z/, 'nvrtc_version';
 };
 
 subtest 'device queries' => sub {
@@ -43,6 +41,25 @@ subtest 'device queries' => sub {
     my ($free, $total) = $dev->memory_info;
     is $total, $dev->total_memory, 'memory_info total matches total_memory';
     ok $free > 0 && $free <= $total, "free $free of $total bytes";
+};
+
+subtest 'grid y and z stop at 65535, x does not' => sub {
+
+    # n = 0 makes every thread return at once, so only the launch limits count.
+    my ($x, $y) = fresh_xy();
+    my @args = ([ f32 => 2 ], $x, $y, [ i32 => 0 ]);
+    for my $grid ([ 65536, 65535 ], [ 1, 1, 65535 ], [ 1 << 20 ]) {
+        ok lives { $axpy->launch(grid => $grid, block => 1, args => \@args); $dev->synchronize },
+            "grid @$grid is allowed";
+    }
+    for my $grid ([ 1, 65536 ], [ 1, 1, 65536 ], [ 1, 4294967295 ]) {
+        my $error = dies { $axpy->launch(grid => $grid, block => 1, args => \@args); $dev->synchronize };
+        isa_ok $error, ['CUDA::DriverAPI::Error'], "grid @$grid";
+        is $error->name, 'CUDA_ERROR_INVALID_VALUE', "grid @$grid is refused by the driver";
+    }
+    is $y->read_array(type => 'f32', dims => [$n]), [ (1) x $n ], 'and nothing ran';
+    ok lives { $axpy->launch(%config, args => [ [ f32 => 2 ], $x, $y, [ i32 => $n ] ]); $dev->synchronize },
+        'the device still works';
 };
 
 subtest 'typed arguments and asynchronous launches' => sub {

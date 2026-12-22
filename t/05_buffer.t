@@ -3,7 +3,6 @@ use Test2::V0;
 use FindBin;
 use File::Spec;
 
-use FindBin;
 use lib "$FindBin::Bin/lib";
 use DriverAPITest qw(no_device_reason);
 use CUDA::DriverAPI;
@@ -105,6 +104,30 @@ subtest 'slices share the memory' => sub {
     ok $view->free,  'freeing a slice only detaches it';
     ok !$view->free, 'second free is a no-op';
     like dies { $view->read }, qr/The buffer has already been freed/;
+};
+
+subtest 'zero-length transfers at the end' => sub {
+    my $buffer = $dev->buffer(data => 'abcdefgh');
+    my $tail   = $buffer->slice(4);
+    my $end    = $buffer->slice(8);
+    for my $target ($buffer, $tail, $end) {
+        my $size = $target->size;
+        ok lives { $target->write('', offset => $size) }, 'write of nothing at the end';
+        ok lives { $target->write('') },                  'write of nothing at the start';
+        is $target->read(offset => $size, size => 0), '', 'read of 0 bytes at the end';
+        is $target->read(offset => $size),            '', 'read from the end';
+        is $target->read(size   => 0),                '', 'read of 0 bytes at the start';
+        like dies { $target->write('', offset => $size + 1) }, qr/is outside the buffer of $size bytes/,
+            'one past the end';
+        like dies { $target->read(offset => $size + 1, size => 0) }, qr/is outside the buffer of $size bytes/,
+            'read one past the end';
+    }
+    is $buffer->read, 'abcdefgh', 'nothing changed';
+
+    my $empty = $dev->buffer(size => 0);
+    ok lives { $empty->write('', offset => 0) }, 'write of nothing to an empty buffer';
+    is $empty->read(offset => 0, size => 0), '', 'read of 0 bytes from an empty buffer';
+    like dies { $empty->read(offset => 1, size => 0) }, qr/is outside the buffer of 0 bytes/, 'past an empty buffer';
 };
 
 subtest 'slices as kernel arguments' => sub {
