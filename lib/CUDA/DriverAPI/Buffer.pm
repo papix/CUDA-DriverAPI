@@ -288,6 +288,16 @@ C<u64>, C<f32> and C<f64>. C<undef> elements count as 0. It croaks, naming the
 index, on a row whose length differs from the first row's, on a row that is
 not an array reference, and on a leaf that is a reference.
 
+Values are converted as C does, and are not range-checked: a fraction is
+truncated toward zero, an integer type keeps the low bits of the value (300
+becomes 44 as C<u8>, -1 becomes 255 as C<u8> and 4294967295 as C<u32>), and
+a string that is not a number counts as 0, with Perl's warning. A number
+beyond what a 64-bit integer holds converts as Perl's own cast does, which
+neither saturates nor croaks. C<f32> rounds to the nearest float (a value
+that rounds beyond the largest float becomes infinity, as on the GPU) and
+C<f64> stores the number as is. A later release (v0.1.0) will croak for
+values that an integer type cannot hold exactly.
+
 =item C<< $buffer->write_array($ndarray, type => $type, rank => $rank, stream => $stream) >>
 
 The same with a L<PDL> ndarray instead of a nested array. Its data is copied
@@ -328,6 +338,13 @@ be a whole number of elements. An 8-byte value works only if its two halves are
 equal, such as 0; it is then set 4 bytes at a time. The buffer's address must
 be a multiple of the bytes set at a time (the element size, or 4 for an 8-byte
 value), which matters for slices.
+
+The value is checked against the 8, 16 and 32-bit types, which croak for a
+non-integer or a value outside their range, but not against C<i64> and C<u64>:
+those accept any integer of the right sign, and a number that Perl cannot hold
+as a 64-bit integer is converted by Perl's own cast. C<f32> rounds to the
+nearest float as for C<write_array>. A later release (v0.1.0) will check the
+64-bit types too.
 
 =item C<< $buffer->copy_from($source, size => $bytes, stream => $stream) >>
 

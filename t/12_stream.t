@@ -328,6 +328,24 @@ subtest 'host buffer writes are bounded by the copied length' => sub {
         qr/Transfer of 64 bytes exceeds the allocation of 8 bytes/, 'counting from the offset';
 };
 
+subtest 'a host buffer freed despite a failed wait is not freed again' => sub {
+    my $device = CUDA::DriverAPI->device;
+    my $host   = $device->host_buffer(size => 16);
+    my $key    = $host->{key};
+
+    # _host_free frees the memory even when the synchronization before it
+    # fails; simulate that failure after a real free.
+    my $resource = $device->{resources}{$key};
+    my $free     = $resource->[0];
+    $resource->[0] = sub (@args) {
+        $free->(@args);
+        CUDA::DriverAPI::Error::_throw('CUDA', 'CtxSynchronize', 999, 'CUDA_ERROR_UNKNOWN', undef, undef);
+    };
+    like dies { $host->free }, qr/CUDA error at CtxSynchronize: CUDA_ERROR_UNKNOWN/;
+    ok !exists $device->{resources}{$key}, 'no record is left to free it twice';
+    ok lives { $device->destroy },         'destroy does not free it again' or note $@;
+};
+
 subtest 'host buffers take PDL ndarrays' => sub {
     skip_all 'PDL is not installed' unless eval { require PDL::Lite; 1 };
     my $host = $dev->host_buffer(size => 24);

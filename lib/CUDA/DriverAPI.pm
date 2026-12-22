@@ -117,6 +117,11 @@ and L<PDL> ndarrays.
 
 Page-locked host memory for asynchronous copies.
 
+=item L<CUDA::DriverAPI::Memory>
+
+The methods both kinds of buffer share (C<write>, C<read>, the array
+conversions).
+
 =item L<CUDA::DriverAPI::Stream>, L<CUDA::DriverAPI::Event>
 
 Queues of device work that may overlap, and markers in them for ordering and

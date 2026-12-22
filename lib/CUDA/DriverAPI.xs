@@ -433,16 +433,29 @@ elem_as_av(pTHX_ SV *sv, const size_t *path, int depth)
     return av;
 }
 
-/* Casting a finite double outside float's range is undefined behaviour.
- * Map anything beyond FLT_MAX to infinity, which is what pack 'f' does. */
+/* FLT_MAX + 2**103: the midpoint between FLT_MAX and the next float (2**128),
+ * which round-to-even sends to 2**128, i.e. infinity. */
+#define FLT_MAX_ROUNDS_TO_INF 3.4028235677973366e38
+
+/* Casting a finite double outside float's range is undefined behaviour, so
+ * the cases beyond FLT_MAX are handled here. */
 static float
 nv_to_float(NV v)
 {
-    if (v > FLT_MAX) {
+    /* Round to nearest like a C cast on IEEE hardware (and the GPU): a value
+     * below FLT_MAX + 2**103 (half an ulp beyond FLT_MAX) is FLT_MAX, and
+     * only from there on is the result infinity. */
+    if (v >= FLT_MAX_ROUNDS_TO_INF) {
         return (float)INFINITY;
     }
-    if (v < -FLT_MAX) {
+    if (v <= -FLT_MAX_ROUNDS_TO_INF) {
         return -(float)INFINITY;
+    }
+    if (v > FLT_MAX) {
+        return FLT_MAX;
+    }
+    if (v < -FLT_MAX) {
+        return -FLT_MAX;
     }
     return (float)v;
 }
@@ -1515,6 +1528,7 @@ CODE:
     /* Packed into a staging area first, so that a ragged row croaks before
      * the target changes. It is freed when the caller's scope ends; an
      * asynchronous copy from it returns once the driver has taken the data. */
+    check_allocatable(aTHX_ bytes, "the staging copy of the array");
     Newx(staging, bytes ? bytes : 1, char);
     SAVEFREEPV(staging);
     cursor = staging;
@@ -1793,10 +1807,16 @@ PPCODE:
         else if (res == NVRTC_SUCCESS) {
             stage = "GetPTXSize";
             if ((res = nvrtcGetPTXSize(prog, &image_size)) == NVRTC_SUCCESS) {
-                image = new_buffer(aTHX_ image_size);
-                stage = "GetPTX";
-                res = nvrtcGetPTX(prog, SvPVX(image));
-                image_size--;
+                if (image_size > 1) {
+                    image = new_buffer(aTHX_ image_size);
+                    stage = "GetPTX";
+                    res = nvrtcGetPTX(prog, SvPVX(image));
+                    image_size--; /* without the terminating NUL */
+                }
+                else {
+                    /* Options such as -dlto produce LTO IR, which is neither. */
+                    image_size = 0;
+                }
             }
         }
     }
@@ -1804,6 +1824,13 @@ PPCODE:
 
     if (res != NVRTC_SUCCESS) {
         throw_error(aTHX_ "NVRTC", stage, (int)res, nvrtcGetErrorString(res), NULL, log);
+    }
+    if (!image || image_size == 0) {
+        throw_error(aTHX_ "NVRTC", "GetCUBIN", (int)NVRTC_ERROR_INVALID_OPTION,
+                    nvrtcGetErrorString(NVRTC_ERROR_INVALID_OPTION),
+                    "the compilation produced neither a cubin nor PTX (options such as -dlto produce LTO IR, which "
+                    "compile does not return)",
+                    log);
     }
     set_buffer_length(aTHX_ image, image_size);
 

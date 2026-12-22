@@ -128,7 +128,8 @@ stream). Returns the event.
 Recorded during a L<CUDA::DriverAPI::Stream/capture>, it becomes a node of
 the graph: work captured later in the same capture can wait for it, but
 outside that capture C<synchronize>, C<is_done>, C<elapsed_since> and
-C<wait_for> croak until the event is recorded again outside a capture.
+L<< $stream->wait_for|CUDA::DriverAPI::Stream/wait_for >> croak until the event
+is recorded again outside a capture.
 
 =item C<< $event->synchronize >>
 

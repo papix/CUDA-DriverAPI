@@ -80,8 +80,10 @@ Do not edit these by hand:
 - `lib/CUDA/ppport.h` comes from `Devel::PPPort`.
 - `lib/CUDA/DriverAPI/Constants.pm`: regenerate with `perl author/gen-constants.pl`
   when a new toolkit adds attributes.
-- `t/ptx/*.ptx`: regenerate with
-  `nvcc -ptx -arch=compute_75 t/ptx/NAME.cu -o t/ptx/NAME.ptx`.
+- `t/ptx/*.ptx`: regenerate with the `nvcc` of CUDA 12.0,
+  `nvcc -ptx -arch=compute_75 t/ptx/NAME.cu -o t/ptx/NAME.ptx`. CUDA 12.0
+  drivers accept PTX ISA 8.0 at most, and newer toolkits write a newer
+  `.version`, which `author/lint.sh` rejects.
 
 ## Style
 
