@@ -100,7 +100,8 @@ The objects are:
 - `CUDA::DriverAPI->driver_version`
 
     The CUDA version the driver supports, as `($major, $minor)`, e.g.
-    `(13, 0)`.
+    `(13, 0)`. Call it, like every method returning such a pair, in list
+    context: in scalar context it returns the minor version only.
 
 - `CUDA::DriverAPI->nvrtc_version`
 

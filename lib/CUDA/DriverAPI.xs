@@ -244,12 +244,32 @@ set_buffer_length(pTHX_ SV *sv, size_t len)
     *SvEND(sv) = '\0';
 }
 
+/* Perl aborts the process when an allocation fails, so a size that cannot
+ * be allocated croaks first instead (len + 1 must not wrap). */
+static void
+check_allocatable(pTHX_ size_t len, const char *what)
+{
+    void *probe;
+
+    if (len >= (size_t)SSize_t_MAX)
+        croak("Cannot allocate %" UVuf " bytes for %s", (UV)len, what);
+    if (len == 0)
+        return;
+    probe = malloc(len + 1);
+    if (!probe)
+        croak("Out of memory: cannot allocate %" UVuf " bytes for %s", (UV)len, what);
+    free(probe);
+}
+
 /* Empty mortal byte string with room for len bytes plus a trailing NUL;
  * mortal so that a croak before it is returned does not leak it. */
 static SV *
 new_buffer(pTHX_ size_t len)
 {
-    SV *sv = sv_2mortal(newSV(len ? len : 1));
+    SV *sv;
+
+    check_allocatable(aTHX_ len, "a Perl string");
+    sv = sv_2mortal(newSV(len ? len : 1));
 
     SvPOK_only(sv);
     set_buffer_length(aTHX_ sv, 0);
@@ -427,7 +447,29 @@ nv_to_float(NV v)
     return (float)v;
 }
 
-#define SvFLOAT_nomg(sv) nv_to_float(SvNV_nomg(sv))
+/* An integer converts to float directly: through a double, one beyond 2**53
+ * would be rounded twice and could end up on the wrong float. */
+static float
+sv_to_float(pTHX_ SV *sv)
+{
+    if (SvIOK(sv) && !SvNOK(sv)) {
+        return SvIsUV(sv) ? (float)SvUVX(sv) : (float)SvIVX(sv);
+    }
+    /* The same for an integer given as a string, as large ones often are. */
+    if (SvPOK(sv) && !SvNIOK(sv)) {
+        STRLEN len;
+        const char *pv = SvPV_nomg(sv, len);
+        UV uv;
+        int flags = grok_number(pv, len, &uv);
+
+        if ((flags & (IS_NUMBER_IN_UV | IS_NUMBER_NOT_INT | IS_NUMBER_GREATER_THAN_UV_MAX)) == IS_NUMBER_IN_UV) {
+            return (flags & IS_NUMBER_NEG) ? -(float)uv : (float)uv;
+        }
+    }
+    return nv_to_float(SvNV_nomg(sv));
+}
+
+#define SvFLOAT_nomg(sv) sv_to_float(aTHX_ sv)
 
 /* Converts one innermost row of n elements into dst. */
 static void
@@ -607,6 +649,56 @@ build_level(pTHX_ int level, int rank, const size_t *dims, elem_type type, size_
 
 /* Fills an existing nested array in place, reusing its scalars and rows and
  * resizing every level to the requested shape. */
+/* Checks the shape of an into array before fill_level changes anything, so
+ * that a misshaped row croaks with the array untouched: every row that
+ * exists must be undef or an array reference. Magical (tied) arrays and
+ * elements are left to fill_level, which reads each of them once. */
+static void
+check_level(pTHX_ AV *av, int level, int rank, const size_t *dims, size_t *path)
+{
+    SSize_t i, n;
+
+    if (SvMAGICAL(av)) {
+        return;
+    }
+    n = AvFILLp(av) + 1;
+
+    /* A read-only array can still be filled in place at its own length. */
+    if (SvREADONLY(av) && (size_t)n != dims[level]) {
+        croak("Modification of a read-only array in into%s", level ? format_path(aTHX_ path, level) : "");
+    }
+    if ((size_t)n > dims[level]) {
+        n = (SSize_t)dims[level];
+    }
+    for (i = 0; i < n; i++) {
+        SV *sv = AvARRAY(av)[i];
+
+        path[level] = (size_t)i;
+        if (!sv && SvREADONLY(av)) {    /* a missing element cannot be stored */
+            croak("Element %s of into is read-only", format_path(aTHX_ path, level + 1));
+        }
+        if (!sv || SvMAGICAL(sv)) {
+            continue;
+        }
+        if (level == rank - 1) {
+            if (SvREADONLY(sv)) {
+                croak("Element %s of into is read-only", format_path(aTHX_ path, level + 1));
+            }
+            continue;
+        }
+        if (!SvOK(sv)) {
+            if (SvREADONLY(sv)) {
+                croak("Element %s of into is read-only", format_path(aTHX_ path, level + 1));
+            }
+            continue;
+        }
+        if (!SvROK(sv) || SvTYPE(SvRV(sv)) != SVt_PVAV) {
+            croak("Element %s is not an array reference", format_path(aTHX_ path, level + 1));
+        }
+        check_level(aTHX_ (AV *)SvRV(sv), level + 1, rank, dims, path);
+    }
+}
+
 static void
 fill_level(pTHX_ AV *av, int level, int rank, const size_t *dims, elem_type type, size_t esize,
            const char **src, size_t *path)
@@ -764,6 +856,19 @@ CODE:
 
     (void)SvPVbyte(data, len);
     RETVAL = (UV)len;
+}
+OUTPUT:
+    RETVAL
+
+SV *
+_pack_f32(SV *value)
+CODE:
+{
+    float v;
+
+    SvGETMAGIC(value);
+    v = sv_to_float(aTHX_ value);
+    RETVAL = newSVpvn((const char *)&v, sizeof v);
 }
 OUTPUT:
     RETVAL
@@ -1071,9 +1176,17 @@ PPCODE:
         }
         av = (AV *)SvRV(*entry);
         types[i] = (CUjitInputType)SvIV(*av_fetch(av, 0, FALSE));
-        datas[i] = SvPVbyte(*av_fetch(av, 1, FALSE), lengths[i]);
-        names[i] = SvPVbyte_nolen(*av_fetch(av, 2, FALSE));
         files[i] = SvTRUE(*av_fetch(av, 3, FALSE)) ? 1 : 0;
+        /* A path is passed as Perl stores it, as file tests and load_file
+         * do; data must be bytes. */
+        if (files[i]) {
+            datas[i] = SvPV(*av_fetch(av, 1, FALSE), lengths[i]);
+            names[i] = NULL;
+        }
+        else {
+            datas[i] = SvPVbyte(*av_fetch(av, 1, FALSE), lengths[i]);
+            names[i] = SvPVbyte_nolen(*av_fetch(av, 2, FALSE));
+        }
     }
 
     SET_CONTEXT(ctx);
@@ -1454,11 +1567,15 @@ CODE:
     if (SvOK(into) && (!SvROK(into) || SvTYPE(SvRV(into)) != SVt_PVAV)) {
         croak("into must be an array reference");
     }
+    if (SvOK(into)) {
+        check_level(aTHX_ (AV *)SvRV(into), 0, rank, dims, path);
+    }
 
     if (host) {
         staging = INT2PTR(char *, SvUV(src_ptr));
     }
     else {
+        check_allocatable(aTHX_ bytes, "the data read");
         Newx(staging, bytes ? bytes : 1, char);
         SAVEFREEPV(staging);
         if (bytes) {

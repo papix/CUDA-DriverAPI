@@ -16,6 +16,10 @@ my @TYPES  = (sort(keys %FORMAT), 'bytes');
 my $MAX_DIM = 4294967295;
 my $INT_MAX = 2147483647;    # the C int parameters of the occupancy and attribute calls
 
+# The largest size of all kernel parameters together (CUDA 12.1 and later;
+# 4096 bytes before).
+my $MAX_PARAM_BYTES = 32764;
+
 # Created by CUDA::DriverAPI::Program->kernel. Keeps its program alive.
 sub _new ($class, $program, $name, $function, $sizes, $signature) {
     my $self = bless { program => $program, name => $name, function => $function, sizes => $sizes }, $class;
@@ -67,21 +71,29 @@ sub max_dynamic_shared ($self, $bytes) {
 
 sub max_active_blocks ($self, %args) {
     CUDA::DriverAPI::Device::_check_keys(\%args, qw(block shared));
-    my $block  = _block_threads($args{block}                  // Carp::croak("block is required"));
-    my $shared = CUDA::DriverAPI::Device::_size($args{shared} // 0, 'shared memory size');
+    my $block  = _block_threads($args{block} // Carp::croak("block is required"));
+    my $shared = _shared_size($args{shared});
     my $device = $self->{program}->_device;
     return CUDA::DriverAPI::_occupancy_max_blocks($device->_context, $self->{function}, $block, $shared);
 }
 
 sub suggested_block_size ($self, %args) {
     CUDA::DriverAPI::Device::_check_keys(\%args, qw(shared max_block));
-    my $shared = CUDA::DriverAPI::Device::_size($args{shared}    // 0, 'shared memory size');
+    my $shared = _shared_size($args{shared});
     my $limit  = CUDA::DriverAPI::Device::_size($args{max_block} // 0, 'block size limit');
     Carp::croak("Invalid block size limit: $limit") if $limit > $INT_MAX;
     my $device = $self->{program}->_device;
     my ($min_grid, $block) =
         CUDA::DriverAPI::_occupancy_block_size($device->_context, $self->{function}, $shared, $limit);
     return wantarray ? ($min_grid, $block) : $block;
+}
+
+# Dynamic shared memory is an unsigned int in a launch; the occupancy
+# functions take a size_t but truncate it.
+sub _shared_size ($shared) {
+    $shared = CUDA::DriverAPI::Device::_size($shared // 0, 'shared memory size');
+    Carp::croak("Invalid shared memory size: $shared") if $shared > $MAX_DIM;
+    return $shared;
 }
 
 # The number of threads in a block given as a number or 1 to 3 sizes.
@@ -170,6 +182,12 @@ sub _launch ($self, $config, $values, $stream, $cooperative = false) {
                 unless $length == $sizes->[$i];
         }
     }
+    else {
+        # Without parameter sizes (drivers before CUDA 12.4), pad each
+        # argument with zeros to the largest parameter size, so that a short
+        # one is not read past its end.
+        $_ .= "\0" x ($MAX_PARAM_BYTES - length) for grep { length $_ < $MAX_PARAM_BYTES } @packed;
+    }
 
     CUDA::DriverAPI::_launch(
         $device->_context,
@@ -210,7 +228,10 @@ sub _pack_value ($device, $name, $i, $type, $value) {
     if ($type eq 'ptr') {
         return pack 'Q', $value->_kernel_ptr($device) if _is_buffer($value);
         Carp::croak("Argument $i of $name must be a buffer or a device pointer")
-            unless defined $value && !ref $value && $value =~ /\A[0-9]+\z/;
+            unless defined $value
+            && !ref $value
+            && $value =~ /\A[0-9]+\z/
+            && CUDA::DriverAPI::Memory::_digits_at_most($value, $CUDA::DriverAPI::Memory::U64_MAX);
         return pack 'Q', $value;
     }
     if ($type eq 'bytes') {
@@ -221,7 +242,7 @@ sub _pack_value ($device, $name, $i, $type, $value) {
     if (my $problem = CUDA::DriverAPI::Memory::_element_problem($type, $value)) {
         Carp::croak("Argument $i of $name must be a $type value, got " . ($value // 'undef') . " ($problem)");
     }
-    return pack $FORMAT{$type}, $value;
+    return $type eq q{f32} ? CUDA::DriverAPI::_pack_f32($value) : pack $FORMAT{$type}, $value;
 }
 
 sub _is_buffer ($value) {
@@ -352,6 +373,8 @@ A buffer must not be freed and must belong to the same device (any device
 object for the same ordinal, as they share the primary context). When the
 driver can report the kernel's parameters (CUDA 12.4 or later), the number of
 arguments and the size of each are checked against them before the launch,
-and a signature is checked when the kernel is looked up.
+and a signature is checked when the kernel is looked up. With an older
+driver nothing is checked: pass exactly the kernel's parameters (shorter
+arguments are padded with zero bytes).
 
 =cut
