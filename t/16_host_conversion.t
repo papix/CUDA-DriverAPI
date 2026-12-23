@@ -421,8 +421,11 @@ subtest 'NUL bytes are refused before they truncate a C string' => sub {
     # A PTX image with a NUL would be cut there; a binary image keeps its NULs.
     like dies { CUDA::DriverAPI::_load_library_data(undef, ".version 8.0\0.target sm_75\n") },
         qr/\AThe image is PTX text with a NUL byte at offset 12 at /, 'PTX text with a NUL';
-    like dies { CUDA::DriverAPI::_load_library_data(0, ".version 8.0\n\0") },
-        qr/\A(?!The image is PTX text)/, 'a NUL as the last byte is only the terminator';
+
+    # Without a device the driver call fails; with one the library loads
+    # (lazily). Either way the NUL check must not refuse it.
+    my $terminated = dies { CUDA::DriverAPI::_load_library_data(0, ".version 8.0\n\0") };
+    unlike $terminated // '', qr/The image is PTX text/, 'a NUL as the last byte is only the terminator';
     like dies { CUDA::DriverAPI::_load_library_data(undef, ".version 8.0\0\n\0") },
         qr/\AThe image is PTX text with a NUL byte at offset 12 at /, 'a NUL before the last byte';
 };
