@@ -23,8 +23,9 @@ minil test --release                       # plus POD, spelling, Perl::Critic, e
 perl -Mblib author/bench-array.pl          # array transfer benchmark
 ```
 
-Tests that need a GPU call `skip_all` when `CUDA::DriverAPI->device` fails, so CI
-(which has no GPU) only builds the module and runs the rest. Run the full
+Tests that need a GPU call `skip_all` only when there is no driver or no device
+(`no_device_reason` in `t/lib/DriverAPITest.pm`; any other failure fails the test),
+so CI (which has no GPU) only builds the module and runs the rest. Run the full
 suite on a machine with an NVIDIA GPU before sending a change.
 
 ## Lint, formatting and secrets
