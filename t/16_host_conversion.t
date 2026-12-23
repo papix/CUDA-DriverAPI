@@ -1,6 +1,9 @@
 use v5.40;
 use Test2::V0;
 
+use FindBin;
+use lib "$FindBin::Bin/lib";
+use DriverAPITest qw(no_device_reason);
 use CUDA::DriverAPI;
 use CUDA::DriverAPI::Device;
 use CUDA::DriverAPI::Error;
@@ -81,6 +84,30 @@ subtest '_check_range' => sub {
     for my $bad ('-1', '1.5', 'abc', '', '1e3', ' 1', "1\n", '+1') {
         like dies { $check->($bad, 0) }, qr/\AInvalid offset or size: \Q$bad\E at /, "offset '$bad'";
     }
+};
+
+subtest 'GPU tests skip only when there is no driver or device' => sub {
+    my $throw = sub ($name) {
+        return sub { CUDA::DriverAPI::Error::_throw('CUDA', 'Init', 1, $name, undef, undef) };
+    };
+    is no_device_reason(sub { 1 }), undef, 'a working device does not skip';
+    for my $name (qw(CUDA_ERROR_NO_DEVICE CUDA_ERROR_NOT_INITIALIZED)) {
+        like no_device_reason($throw->($name)), qr/\ACUDA device is not available: CUDA error at Init: \Q$name\E/,
+            "$name skips";
+    }
+    like no_device_reason(sub { die "CUDA driver not found: libcuda.so.1: cannot open shared object file\n" }),
+        qr/\ACUDA device is not available: CUDA driver not found: libcuda/, 'a missing libcuda skips';
+    for my $name (qw(CUDA_ERROR_OUT_OF_MEMORY CUDA_ERROR_INVALID_DEVICE CUDA_ERROR_UNKNOWN)) {
+        my $e = dies { no_device_reason($throw->($name)) };
+        isa_ok $e, ['CUDA::DriverAPI::Error'], "$name is not a reason to skip";
+        is $e->name, $name, "the error is passed on ($name)";
+    }
+    like dies {
+        no_device_reason(sub { die "CUDA driver too old: version 11000\n" })
+    }, qr/\ACUDA driver too old/, 'an old driver fails';
+    like dies {
+        no_device_reason(sub { die "something else\n" })
+    }, qr/\Asomething else/, 'any other error fails';
 };
 
 subtest 'NUL bytes are refused before they truncate a C string' => sub {

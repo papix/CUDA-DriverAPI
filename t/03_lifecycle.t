@@ -5,9 +5,13 @@ use Scalar::Util qw(blessed);
 use FindBin;
 use File::Spec;
 
+use FindBin;
+use lib "$FindBin::Bin/lib";
+use DriverAPITest qw(no_device_reason);
 use CUDA::DriverAPI;
 
-skip_all "CUDA device is not available: $@" unless eval { CUDA::DriverAPI->device };
+my $no_device = no_device_reason();
+skip_all $no_device if defined $no_device;
 
 my $path = File::Spec->catfile($FindBin::Bin, qw/ ptx 01_simple.ptx /);
 
