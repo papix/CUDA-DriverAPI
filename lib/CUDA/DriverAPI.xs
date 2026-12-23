@@ -583,7 +583,8 @@ element_problem(pTHX_ SV *sv, elem_type type, int truncate, uint64_t *bits)
             }
         }
     }
-    if (neg && mag == 0) {
+    /* -0 is 0, but a magnitude beyond 64 bits (mag is 0 then) is not. */
+    if (neg && mag == 0 && !over) {
         neg = 0;
     }
     if (neg && INT_RANGE[type].neg_max == 0) {
