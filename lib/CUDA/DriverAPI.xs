@@ -314,6 +314,20 @@ copy_d2h(pTHX_ void *dst, CUdeviceptr src, size_t bytes, CUstream stream)
     }
 }
 
+/* A string handed to a C API as a NUL-terminated string: a NUL inside would
+ * silently end it there. */
+static const char *
+c_string(pTHX_ SV *sv, const char *what)
+{
+    STRLEN len;
+    const char *pv = SvPV(sv, len);
+
+    if (memchr(pv, '\0', len)) {
+        croak("%s cannot contain a NUL byte", what);
+    }
+    return pv;
+}
+
 /* Croaks with the same message as the Perl side when a transfer would run past
  * the end of a tracked allocation. */
 static void
@@ -1675,8 +1689,16 @@ _load_library_data(SV *ctx, SV *image)
 CODE:
 {
     CUlibrary library;
+    STRLEN len;
     /* PTX must be NUL-terminated; byte-string SVs always are. */
-    const char *code = SvPVbyte_nolen(image);
+    const char *code = SvPVbyte(image, len);
+
+    /* A binary image (ELF cubin, fatbin) holds NUL bytes and carries its own
+     * size. Text (PTX) ends at the first one, which would silently drop the
+     * rest; a NUL as the last byte is just the terminator. */
+    if (len > 0 && (code[0] == '/' || code[0] == '.' || code[0] == '\n' || code[0] == ' ') && strlen(code) + 1 < len) {
+        croak("The image is PTX text with a NUL byte at offset %" UVuf, (UV)strlen(code));
+    }
 
     SET_CONTEXT(ctx);
     CHECK_CU(CU(cuLibraryLoadData)(&library, code, NULL, NULL, 0, NULL, NULL, 0), "LibraryLoadData");
@@ -1722,9 +1744,11 @@ PPCODE:
 }
 
 void
-_compile(const char *source, const char *name, AV *options, AV *expressions)
+_compile(SV *source_sv, SV *name_sv, AV *options, AV *expressions)
 PPCODE:
 {
+    const char *source = c_string(aTHX_ source_sv, "The source");
+    const char *name = c_string(aTHX_ name_sv, "The name");
     nvrtcProgram prog;
     nvrtcResult res = NVRTC_SUCCESS;
     SSize_t nopts = av_count(options);
@@ -1744,13 +1768,13 @@ PPCODE:
     SAVEFREEPV(opts);
     for (i = 0; i < nopts; i++) {
         SV **v = av_fetch(options, i, FALSE);
-        opts[i] = v ? SvPV_nolen(*v) : "";
+        opts[i] = v ? c_string(aTHX_ *v, "An option") : "";
     }
     Newxz(exprs, nexprs ? nexprs : 1, const char *);
     SAVEFREEPV(exprs);
     for (i = 0; i < nexprs; i++) {
         SV **v = av_fetch(expressions, i, FALSE);
-        exprs[i] = v ? SvPV_nolen(*v) : "";
+        exprs[i] = v ? c_string(aTHX_ *v, "A name expression") : "";
     }
     log = new_buffer(aTHX_ 0);
 

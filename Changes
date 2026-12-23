@@ -97,6 +97,9 @@ Revision history for Perl extension CUDA-DriverAPI
     - Range checks of read, write, slice and copies compare offset + size
       exactly: a wrapped buffer near 2**64 bytes accepted one byte past its
       end, because the sum was a floating point number
+    - The private NVRTC entry point refuses NUL bytes in the source, name,
+      options and name expressions, and loading PTX text with a NUL byte
+      before its last byte croaks instead of dropping the rest
 
 v0.0.1 2026-12-05T03:18:49Z
 

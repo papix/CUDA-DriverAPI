@@ -83,4 +83,27 @@ subtest '_check_range' => sub {
     }
 };
 
+subtest 'NUL bytes are refused before they truncate a C string' => sub {
+    my $arch = ['--gpu-architecture=compute_75'];
+    my $src  = 'extern "C" __global__ void k() {}';
+    like dies { CUDA::DriverAPI::_compile("$src\0garbage", 'k.cu', $arch, []) },
+        qr/\AThe source cannot contain a NUL byte at /, 'source';
+    like dies { CUDA::DriverAPI::_compile($src, "k\0.cu", $arch, []) }, qr/\AThe name cannot contain a NUL byte at /,
+        'name';
+    like dies { CUDA::DriverAPI::_compile($src, 'k.cu', [ @$arch, "--std=c++17\0x" ], []) },
+        qr/\AAn option cannot contain a NUL byte at /, 'option';
+    like dies { CUDA::DriverAPI::_compile($src, 'k.cu', $arch, ["k\0"]) },
+        qr/\AA name expression cannot contain a NUL byte at /, 'name expression';
+    my ($ptx) = CUDA::DriverAPI::_compile($src, 'k.cu', $arch, []);
+    like $ptx, qr/\.entry k/, 'without NUL it compiles';
+
+    # A PTX image with a NUL would be cut there; a binary image keeps its NULs.
+    like dies { CUDA::DriverAPI::_load_library_data(undef, ".version 8.0\0.target sm_75\n") },
+        qr/\AThe image is PTX text with a NUL byte at offset 12 at /, 'PTX text with a NUL';
+    like dies { CUDA::DriverAPI::_load_library_data(undef, ".version 8.0\n\0") },
+        qr/\A(?!The image is PTX text)/, 'a NUL as the last byte is only the terminator';
+    like dies { CUDA::DriverAPI::_load_library_data(undef, ".version 8.0\0\n\0") },
+        qr/\AThe image is PTX text with a NUL byte at offset 12 at /, 'a NUL before the last byte';
+};
+
 done_testing;
