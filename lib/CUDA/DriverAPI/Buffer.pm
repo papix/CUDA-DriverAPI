@@ -199,10 +199,11 @@ sub _get_into ($self, $ref, $stream) {
     return;
 }
 
-sub _array_put ($self, $array, $type, $rank, $stream) {
+sub _array_put ($self, $array, $type, $rank, $stream, $truncate) {
     my $device = $self->_device;
     return CUDA::DriverAPI::_write_array($device->_context, $self->{ptr}, $self->{size}, $array, $type, $rank,
-        $device->_stream_handle($stream), 0);
+        $device->_stream_handle($stream),
+        0, $truncate);
 }
 
 sub _array_get ($self, $type, $dims, $into, $stream) {
@@ -278,7 +279,7 @@ ndarrays).
 Returns C<$size> bytes copied from the buffer, starting C<$offset> bytes in.
 By default it reads everything from C<$offset> (default: 0) to the end.
 
-=item C<< $buffer->write_array($array_ref, type => $type, rank => $rank, stream => $stream) >>
+=item C<< $buffer->write_array($array_ref, type => $type, rank => $rank, truncate => $bool, stream => $stream) >>
 
 Converts a rectangular nested array of depth C<$rank> (1 to 3, default 1) to
 elements of C<$type> in row-major order and copies them to the start of the
@@ -289,8 +290,10 @@ C<$type> is one of C<i8>, C<u8>, C<i16>, C<u16>, C<i32>, C<u32>, C<i64>,
 C<u64>, C<f32> and C<f64>. Every element must be a number that fits
 C<$type>: integer types take only integral values in their range (the full
 range of C<i64> and C<u64> included, to the last digit, also for numbers
-given as strings), nothing wraps, saturates or becomes 0 silently.
-C<undef> elements count as 0.
+given as strings), nothing wraps, saturates or becomes 0 silently. With
+C<< truncate => 1 >>, a fraction is first cut toward zero (C<3.7> becomes 3,
+C<-0.5> becomes 0) and the result must fit; nan, infinity, text that is not a
+number and values out of range still croak. C<undef> elements count as 0.
 C<f32> and C<f64> take any number: C<f32> rounds to the nearest float, and a
 value beyond the largest float becomes infinity, as C<pack 'f'> gives. A
 string that is not a number counts as 0 for them, with Perl's warning (a
@@ -307,6 +310,7 @@ as is, without per-element conversion. C<type> defaults to the ndarray's own
 type (an ndarray of another type is converted first), C<rank> must match its
 number of dimensions if given, and slices and other views work. The returned
 dimensions are outermost first, i.e. the reverse of C<< $ndarray->dims >>.
+C<truncate> has no effect on an ndarray (its elements are not converted one by one).
 
 =item C<< $buffer->read_array(type => $type, dims => \@dims) >>
 

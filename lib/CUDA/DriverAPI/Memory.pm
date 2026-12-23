@@ -13,7 +13,7 @@ our $VERSION = "v0.0.2";
 #   _put($bytes, $offset, $stream)        write a byte string
 #   _get($offset, $size, $stream)         read a byte string
 #   _get_into(\$bytes, $stream)           fill a byte string from the start
-#   _array_put($array, $type, $rank, $stream)
+#   _array_put($array, $type, $rank, $stream, $truncate)
 #   _array_get($type, \@dims, $into, $stream)
 #   _check_stream($stream)                croak if streams do not apply
 
@@ -34,8 +34,8 @@ our %ELEMENT_FORMAT = (
 # Why $value cannot be stored as $type, or undef if it can: numbers only, and
 # for integer types integral values in the type's range (pack() would wrap
 # them silently). The XS makes the same check for write_array.
-sub _element_problem ($type, $value) {
-    return CUDA::DriverAPI::_element_problem($type, $value);
+sub _element_problem ($type, $value, $truncate = 0) {
+    return CUDA::DriverAPI::_element_problem($type, $value, $truncate ? 1 : 0);
 }
 
 # Byte data for write and buffer(data =>): a reference would be written as
@@ -108,7 +108,7 @@ sub read ($self, %args) {
 }
 
 sub write_array ($self, $array, %args) {
-    _check_keys(\%args, qw(type rank stream));
+    _check_keys(\%args, qw(type rank stream truncate));
     $self->_check_stream($args{stream});
     return _at_caller(sub { $self->_write_pdl($array, %args) }) if _is_pdl($array);
 
@@ -116,7 +116,7 @@ sub write_array ($self, $array, %args) {
     my $rank = $args{rank} // 1;
     Carp::croak("Invalid rank: $rank (expected 1 to 3)") unless $rank =~ /\A[1-3]\z/;
     _check_array_type($type);
-    return _at_caller(sub { $self->_array_put($array, $type, $rank, $args{stream}) });
+    return _at_caller(sub { $self->_array_put($array, $type, $rank, $args{stream}, $args{truncate} ? 1 : 0) });
 }
 
 sub read_array ($self, %args) {

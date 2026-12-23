@@ -9,6 +9,10 @@ Revision history for Perl extension CUDA-DriverAPI
       warning for text). f32 and f64 are unchanged.
       fill and kernel arguments now also check the range of i64 and u64
       (and ptr arguments), which they only checked for sign before.
+    - write_array(..., truncate => 1) (also for host buffers) cuts a fraction
+      toward zero before the check, so that 3.7 is stored as 3 and -0.5 as
+      0 in an integer type; nan, infinity, text and values out of range still
+      croak. It has no effect on ndarrays and on f32 and f64
     - BREAKING: write and buffer/host_buffer/managed_buffer(data =>) croak
       on a reference unless it is an object that overloads stringification;
       they used to write its address ("ARRAY(0x...)"). For an ndarray the

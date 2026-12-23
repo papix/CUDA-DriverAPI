@@ -519,9 +519,10 @@ static const struct {
  * stored as type, or NULL if it can; then *bits holds an integer's two's
  * complement bits. The single check behind write_array, fill and kernel
  * arguments: numbers only, and for integer types integral values in range,
- * 64-bit types included. Nothing here warns or runs Perl code. */
+ * 64-bit types included. With truncate, a fraction is cut toward zero first
+ * (nan and infinity stay refused). Nothing here warns or runs Perl code. */
 static const char *
-element_problem(pTHX_ SV *sv, elem_type type, uint64_t *bits)
+element_problem(pTHX_ SV *sv, elem_type type, int truncate, uint64_t *bits)
 {
     int neg = 0;
     int over = 0;
@@ -561,8 +562,14 @@ element_problem(pTHX_ SV *sv, elem_type type, uint64_t *bits)
         }
         if (!exact) {
             nv = SvNV_nomg(sv);
-            if (Perl_isnan(nv) || Perl_isinf(nv) || nv != Perl_floor(nv)) {
+            if (Perl_isnan(nv) || Perl_isinf(nv)) {
                 return "not an integer";
+            }
+            if (nv != Perl_floor(nv)) {
+                if (!truncate) {
+                    return "not an integer";
+                }
+                nv = nv < 0 ? Perl_ceil(nv) : Perl_floor(nv);
             }
             neg = nv < 0;
             if (neg) {
@@ -591,7 +598,7 @@ element_problem(pTHX_ SV *sv, elem_type type, uint64_t *bits)
 
 /* Converts one innermost row of n elements into dst. */
 static void
-pack_row(pTHX_ AV *row, size_t n, elem_type type, char *dst, size_t *path, int depth, int *magic)
+pack_row(pTHX_ AV *row, size_t n, elem_type type, int truncate, char *dst, size_t *path, int depth, int *magic)
 {
     size_t i;
 
@@ -634,7 +641,7 @@ pack_row(pTHX_ AV *row, size_t n, elem_type type, char *dst, size_t *path, int d
                 bits = (uint64_t)SvIVX(sv);
             }
             else {
-                problem = element_problem(aTHX_ sv, type, &bits);
+                problem = element_problem(aTHX_ sv, type, truncate, &bits);
             }
             if (problem) {
                 path[depth] = i;
@@ -665,7 +672,7 @@ pack_row(pTHX_ AV *row, size_t n, elem_type type, char *dst, size_t *path, int d
 }
 
 static void
-pack_level(pTHX_ AV *av, int level, int rank, const size_t *dims, elem_type type, size_t esize,
+pack_level(pTHX_ AV *av, int level, int rank, const size_t *dims, elem_type type, int truncate, size_t esize,
            char **dst, size_t *path, int *magic)
 {
     size_t n = dims[level];
@@ -676,14 +683,14 @@ pack_level(pTHX_ AV *av, int level, int rank, const size_t *dims, elem_type type
               format_path(aTHX_ path, level), (UV)av_count(av), (UV)n);
     }
     if (level == rank - 1) {
-        pack_row(aTHX_ av, n, type, *dst, path, level, magic);
+        pack_row(aTHX_ av, n, type, truncate, *dst, path, level, magic);
         *dst += n * esize;
         return;
     }
     for (i = 0; i < n; i++) {
         path[level] = i;
         pack_level(aTHX_ elem_as_av(aTHX_ fetch_elem(aTHX_ av, i, n, path, level, magic), path, level + 1),
-                   level + 1, rank, dims, type, esize, dst, path, magic);
+                   level + 1, rank, dims, type, truncate, esize, dst, path, magic);
     }
 }
 
@@ -993,7 +1000,7 @@ CODE:
 }
 
 SV *
-_element_problem(const char *type_name, SV *value)
+_element_problem(const char *type_name, SV *value, int truncate = 0)
 CODE:
 {
     size_t size;
@@ -1002,7 +1009,7 @@ CODE:
     const char *problem;
 
     SvGETMAGIC(value);
-    problem = !SvOK(value) || SvROK(value) ? "not a number" : element_problem(aTHX_ value, type, &bits);
+    problem = !SvOK(value) || SvROK(value) ? "not a number" : element_problem(aTHX_ value, type, truncate, &bits);
     RETVAL  = problem ? newSVpv(problem, 0) : newSV(0);
 }
 OUTPUT:
@@ -1641,7 +1648,7 @@ OUTPUT:
     RETVAL
 
 SV *
-_write_array(SV *ctx, SV *dst_ptr, UV limit, SV *array, const char *type_name, int rank, UV stream, int host)
+_write_array(SV *ctx, SV *dst_ptr, UV limit, SV *array, const char *type_name, int rank, UV stream, int host, int truncate = 0)
 CODE:
 {
     size_t esize;
@@ -1679,7 +1686,7 @@ CODE:
     Newx(staging, bytes ? bytes : 1, char);
     SAVEFREEPV(staging);
     cursor = staging;
-    pack_level(aTHX_ (AV *)SvRV(array), 0, rank, dims, type, esize, &cursor, path, &magic);
+    pack_level(aTHX_ (AV *)SvRV(array), 0, rank, dims, type, truncate, esize, &cursor, path, &magic);
 
     if (bytes && host) {
         memcpy(INT2PTR(char *, SvUV(dst_ptr)), staging, bytes);
