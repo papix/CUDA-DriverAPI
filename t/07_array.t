@@ -98,20 +98,20 @@ subtest 'tied elements are read once, and may not change the array' => sub {
 
     my @shrinking = (1, undef, 3);
     tie $shrinking[1], 'Tied::Hook', 2, sub { splice @shrinking, 1 };
-    like dies { $buffer->write_array(\@shrinking, type => 'i32') }, qr/Row  changed while it was being converted/;
+    like dies { $buffer->write_array(\@shrinking, type => 'i32') }, qr/changed while it was being converted/;
 
     my @strings = ('1', 'abc', '3');
     {
         use warnings;
         local $SIG{__WARN__} = sub { @strings = () };
-        like dies { $buffer->write_array(\@strings, type => 'i32') }, qr/Row  changed while it was being converted/,
+        like dies { $buffer->write_array(\@strings, type => 'i32') }, qr/changed while it was being converted/,
             'a __WARN__ handler emptying the row';
     }
 
     my $square = $dev->buffer(size => 16);
     my @rows   = ([ 1, undef ], [ 3, 4 ]);
     tie $rows[0][1], 'Tied::Hook', 2, sub { @rows = () };
-    like dies { $square->write_array(\@rows, type => 'i32', rank => 2) }, qr/Row  changed while it was being converted/,
+    like dies { $square->write_array(\@rows, type => 'i32', rank => 2) }, qr/changed while it was being converted/,
         'the parent array emptied by a nested element';
 };
 

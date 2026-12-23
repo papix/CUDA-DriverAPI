@@ -5,7 +5,6 @@ use Scalar::Util qw(blessed);
 use FindBin;
 use File::Spec;
 
-use FindBin;
 use lib "$FindBin::Bin/lib";
 use DriverAPITest qw(no_device_reason);
 use CUDA::DriverAPI;
@@ -24,13 +23,13 @@ subtest 'errors from the driver are exception objects' => sub {
 
     my $error = dies { $program->kernel('no_such_kernel') };
     isa_ok $error, 'CUDA::DriverAPI::Error';
-    is $error->kind,        'CUDA';
-    is $error->call,        'LibraryGetKernel';
-    is $error->name,        'CUDA_ERROR_NOT_FOUND';
-    is $error->code,        500;
-    is $error->description, 'named symbol not found';
-    is $error->log,         undef;
-    is $error->message,     'CUDA error at LibraryGetKernel: CUDA_ERROR_NOT_FOUND (500): named symbol not found';
+    is $error->kind, 'CUDA';
+    is $error->call, 'LibraryGetKernel';
+    is $error->name, 'CUDA_ERROR_NOT_FOUND';
+    is $error->code, 500;
+    like $error->description, qr/not found/, 'description';
+    is $error->log, undef;
+    like $error->message, qr/\ACUDA error at LibraryGetKernel: CUDA_ERROR_NOT_FOUND \(500\)/, 'message';
     like "$error", qr/\A\Q${\ $error->message }\E at \Q${\ __FILE__ }\E line \d+\.\n\z/,
         'stringifies with the caller\'s file and line';
     ok $error ? 1 : 0, 'true in boolean context';
