@@ -16,6 +16,10 @@ Revision history for Perl extension CUDA-DriverAPI
     - BREAKING: write and buffer/host_buffer/managed_buffer(data =>) croak
       on a reference unless it is an object that overloads stringification;
       they used to write its address ("ARRAY(0x...)"). For an ndarray the
+      error points to write_array. The private entry points behind them,
+      link input and loading an image refuse a reference too (an object with
+      overloaded stringification is accepted everywhere)
+
       error points to write_array.
 
 v0.0.2 2026-12-24T06:20:41Z

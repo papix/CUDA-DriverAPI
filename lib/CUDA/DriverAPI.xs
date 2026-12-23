@@ -315,6 +315,21 @@ copy_d2h(pTHX_ void *dst, CUdeviceptr src, size_t bytes, CUstream stream)
     }
 }
 
+/* The bytes of data to copy. A reference is a mistake (its text is an
+ * address, "ARRAY(0x...)", which would be copied as if it were the data),
+ * unless it is an object that overloads stringification. The Perl entry
+ * points check this first, with a message of their own; this guards the
+ * private ones (and link and load input) too. */
+static const char *
+data_bytes(pTHX_ SV *data, STRLEN *len)
+{
+    SvGETMAGIC(data);
+    if (SvROK(data) && !SvAMAGIC(data)) {
+        croak("Data must be a byte string, not a reference");
+    }
+    return SvPVbyte_nomg(data, *len);
+}
+
 /* A string handed to a C API as a NUL-terminated string: a NUL inside would
  * silently end it there. */
 static const char *
@@ -1022,7 +1037,7 @@ CODE:
 {
     STRLEN len;
 
-    (void)SvPVbyte(data, len);
+    (void)data_bytes(aTHX_ data, &len);
     RETVAL = (UV)len;
 }
 OUTPUT:
@@ -1352,7 +1367,7 @@ PPCODE:
             names[i] = NULL;
         }
         else {
-            datas[i] = SvPVbyte(*av_fetch(av, 1, FALSE), lengths[i]);
+            datas[i] = data_bytes(aTHX_ *av_fetch(av, 1, FALSE), &lengths[i]);
             names[i] = SvPVbyte_nolen(*av_fetch(av, 2, FALSE));
         }
     }
@@ -1473,7 +1488,7 @@ _host_write(UV ptr, SV *data, UV limit)
 CODE:
 {
     STRLEN len;
-    const char *buf = SvPVbyte(data, len);
+    const char *buf = data_bytes(aTHX_ data, &len);
 
     /* The caller checked the range, but stringifying data again can give
      * another length (overloading, ties): check the bytes actually copied. */
@@ -1783,7 +1798,7 @@ _transfer_h2d(SV *ctx, SV *src, SV *dst_ptr, UV limit, UV stream)
 CODE:
 {
     STRLEN len;
-    const char *buf = SvPVbyte(src, len);
+    const char *buf = data_bytes(aTHX_ src, &len);
 
     check_bounds(aTHX_ len, limit);
     SET_CONTEXT(ctx);
@@ -1845,7 +1860,7 @@ CODE:
     CUlibrary library;
     STRLEN len;
     /* PTX must be NUL-terminated; byte-string SVs always are. */
-    const char *code = SvPVbyte(image, len);
+    const char *code = data_bytes(aTHX_ image, &len);
 
     /* A binary image (ELF cubin, fatbin) holds NUL bytes and carries its own
      * size. Text (PTX: whitespace, then a directive or a comment) ends at the

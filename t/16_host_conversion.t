@@ -407,6 +407,36 @@ subtest 'GPU tests skip only when there is no driver or device' => sub {
     }, qr/\Asomething else/, 'any other error fails';
 };
 
+subtest 'byte data refuses references' => sub {
+    {
+
+        package Stringy;
+        use overload '""' => sub { 'abcd' }, fallback => 1;
+    }
+    is CUDA::DriverAPI::_byte_length('abc'),               3, 'a string';
+    is CUDA::DriverAPI::_byte_length(12345),               5, 'a number is its text';
+    is CUDA::DriverAPI::_byte_length(bless [], 'Stringy'), 4, 'an object with stringification stays accepted';
+    for my $ref ([1], {}, \'x', sub { 1 }, \\1, bless([], 'Plain')) {
+        my $shown = ref $ref;
+        like dies { CUDA::DriverAPI::_byte_length($ref) }, qr/\AData must be a byte string, not a reference at /,
+            "_byte_length of a $shown";
+    }
+    like dies { CUDA::DriverAPI::_byte_length("\x{263a}") }, qr/Wide character/, 'wide characters still croak';
+
+    my $scratch = "\0" x 8;
+    my $ptr     = unpack 'J', pack 'P', $scratch;
+    CUDA::DriverAPI::_host_write($ptr, bless([], 'Stringy'), 8);
+    is substr($scratch, 0, 4), 'abcd', '_host_write copies the text of an object';
+    like dies { CUDA::DriverAPI::_host_write($ptr, [1], 8) }, qr/\AData must be a byte string, not a reference at /,
+        '_host_write refuses [1]';
+    like dies { CUDA::DriverAPI::_transfer_h2d(undef, [1], 4096, 8, 0) },
+        qr/\AData must be a byte string, not a reference at /,
+        '_transfer_h2d refuses [1]';
+    is substr($scratch, 4), "\0" x 4, 'nothing else was written';
+    like dies { CUDA::DriverAPI::_link(undef, [ [ 1, [1], 'k.ptx', 0 ] ]) },
+        qr/\AData must be a byte string, not a reference at /, 'link input refuses [1]';
+};
+
 subtest 'NUL bytes are refused before they truncate a C string' => sub {
     my $arch = ['--gpu-architecture=compute_75'];
     my $src  = 'extern "C" __global__ void k() {}';
@@ -435,6 +465,8 @@ subtest 'NUL bytes are refused before they truncate a C string' => sub {
         qr/\AThe image is PTX text with a NUL byte at offset 20 at /, 'PTX after leading whitespace';
     my $padded = dies { CUDA::DriverAPI::_load_library_data(0, ".version 8.0\n\0\0\0\0") };
     unlike $padded // '', qr/The image is PTX text/, 'NUL padding at the end is not refused';
+    like dies { CUDA::DriverAPI::_load_library_data(undef, [1]) },
+        qr/\AData must be a byte string, not a reference at /, 'image reference';
 };
 
 subtest 'NVRTC without a device' => sub {
