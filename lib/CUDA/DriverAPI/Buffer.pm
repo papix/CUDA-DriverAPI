@@ -294,8 +294,8 @@ becomes 44 as C<u8>, -1 becomes 255 as C<u8> and 4294967295 as C<u32>), and
 a string that is not a number counts as 0, with Perl's warning. A number
 beyond what a 64-bit integer holds converts as Perl's own cast does (for
 C<u64> it saturates; for the other integer types the result is not
-specified), without a warning. C<f32> rounds to the nearest float (a value
-beyond the largest float becomes infinity, as C<pack 'f'> gives) and
+specified), without a warning. C<f32> rounds to the nearest float, except that
+a value beyond the largest float becomes infinity, as C<pack 'f'> gives, and
 C<f64> stores the number as is. A later release (v0.1.0) will croak for
 values that an integer type cannot hold exactly.
 
