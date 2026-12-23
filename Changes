@@ -94,6 +94,9 @@ Revision history for Perl extension CUDA-DriverAPI
       suggested_block_size in scalar context, CUDA::DriverAPI::Memory in
       the list of objects; clearer abstracts for CUDA::DriverAPI, Buffer
       and Memory
+    - Range checks of read, write, slice and copies compare offset + size
+      exactly: a wrapped buffer near 2**64 bytes accepted one byte past its
+      end, because the sum was a floating point number
 
 v0.0.1 2026-12-05T03:18:49Z
 
