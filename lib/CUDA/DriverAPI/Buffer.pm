@@ -295,7 +295,7 @@ a string that is not a number counts as 0, with Perl's warning. A number
 beyond what a 64-bit integer holds converts as Perl's own cast does (for
 C<u64> it saturates; for the other integer types the result is not
 specified), without a warning. C<f32> rounds to the nearest float (a value
-that rounds beyond the largest float becomes infinity, as on the GPU) and
+beyond the largest float becomes infinity, as C<pack 'f'> gives) and
 C<f64> stores the number as is. A later release (v0.1.0) will croak for
 values that an integer type cannot hold exactly.
 

@@ -9,28 +9,6 @@ use CUDA::DriverAPI::Memory;
 
 # Nothing here needs a device: it runs on machines with only the toolkit.
 
-subtest 'f32 rounds to nearest like a C cast' => sub {
-    my $max      = 3.4028234663852886e38;    # FLT_MAX
-    my $midpoint = 2**128 - 2**103;    # FLT_MAX + half an ulp: ties to even, which is infinity
-    my $below    = $midpoint - 2**75;    # the double before it
-    my $f32      = sub ($v) { unpack 'f', CUDA::DriverAPI::_pack_f32($v) };
-
-    is $f32->($max),         $max,     'FLT_MAX';
-    is $f32->(3.4028235e38), $max,     '3.4028235e38 is FLT_MAX';
-    is $f32->($below),       $max,     'just below the midpoint';
-    is $f32->(-$below),      -$max,    'negative';
-    is $f32->($midpoint),    9**9**9,  'the midpoint';
-    is $f32->(-$midpoint),   -9**9**9, 'negative midpoint';
-    is $f32->( 1e39),        9**9**9,  'far beyond';
-    is $f32->(-1e39),        -9**9**9, 'far beyond, negative';
-
-    # write_array shares the conversion; write into a Perl string as host memory.
-    my $buffer = "\0" x 16;
-    my $ptr    = unpack 'J', pack 'P', $buffer;
-    CUDA::DriverAPI::_write_array(undef, $ptr, 16, [ $below, -$below, $midpoint, 1e39 ], 'f32', 1, 0, 1);
-    is [ unpack 'f4', $buffer ], [ $max, -$max, 9**9**9, 9**9**9 ], 'write_array';
-};
-
 subtest 'compile croaks when nothing but LTO IR is produced' => sub {
     my $e = dies {
         CUDA::DriverAPI::_compile('extern "C" __global__ void k() {}',

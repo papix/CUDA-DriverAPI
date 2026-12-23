@@ -55,9 +55,6 @@ Revision history for Perl extension CUDA-DriverAPI
       copy cannot be allocated
     - Errors of calls made through the shared methods keep the caller's
       line when the installation path contains a space
-    - f32 conversion (write_array, fill, kernel arguments) rounds a value
-      between FLT_MAX and FLT_MAX + 2**103 to FLT_MAX like a C cast; it was
-      infinity
     - Documentation: how write_array, fill and kernel arguments convert
       values (v0.1.0 will check them); Event names Stream->wait_for
     - Documentation: methods returning a pair (driver_version,
