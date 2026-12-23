@@ -1515,6 +1515,7 @@ CODE:
     /* Packed into a staging area first, so that a ragged row croaks before
      * the target changes. It is freed when the caller's scope ends; an
      * asynchronous copy from it returns once the driver has taken the data. */
+    check_allocatable(aTHX_ bytes, "the staging copy of the array");
     Newx(staging, bytes ? bytes : 1, char);
     SAVEFREEPV(staging);
     cursor = staging;
@@ -1793,10 +1794,16 @@ PPCODE:
         else if (res == NVRTC_SUCCESS) {
             stage = "GetPTXSize";
             if ((res = nvrtcGetPTXSize(prog, &image_size)) == NVRTC_SUCCESS) {
-                image = new_buffer(aTHX_ image_size);
-                stage = "GetPTX";
-                res = nvrtcGetPTX(prog, SvPVX(image));
-                image_size--;
+                if (image_size > 1) {
+                    image = new_buffer(aTHX_ image_size);
+                    stage = "GetPTX";
+                    res = nvrtcGetPTX(prog, SvPVX(image));
+                    image_size--; /* without the terminating NUL */
+                }
+                else {
+                    /* Options such as -dlto produce LTO IR, which is neither. */
+                    image_size = 0;
+                }
             }
         }
     }
@@ -1804,6 +1811,13 @@ PPCODE:
 
     if (res != NVRTC_SUCCESS) {
         throw_error(aTHX_ "NVRTC", stage, (int)res, nvrtcGetErrorString(res), NULL, log);
+    }
+    if (!image || image_size == 0) {
+        throw_error(aTHX_ "NVRTC", "GetCUBIN", (int)NVRTC_ERROR_INVALID_OPTION,
+                    nvrtcGetErrorString(NVRTC_ERROR_INVALID_OPTION),
+                    "the compilation produced neither a cubin nor PTX (options such as -dlto produce LTO IR, which "
+                    "compile does not return)",
+                    log);
     }
     set_buffer_length(aTHX_ image, image_size);
 

@@ -81,7 +81,10 @@ sub _at_caller ($code) {
     return $result[0] if $ok;
     my $error = $@;
     die $error if ref $error;
-    Carp::croak($error =~ s/ at \S+ line \d+(?:, <[^>]*> (?:line|chunk) \d+)?\.\n\z//r);
+
+    # The location is the last " at FILE line N." (the file name may contain spaces).
+    $error =~ s/\A(.*) at [^\n]*? line \d+(?:, <[^>]*> (?:line|chunk) \d+)?\.\n\z/$1/s;
+    Carp::croak($error);
 }
 
 sub ptr  ($self) { return $self->{ptr} }

@@ -45,6 +45,18 @@ Revision history for Perl extension CUDA-DriverAPI
     - Device->with_stream croaks for a destroyed device object; failures to
       load the driver name the caller's line; elapsed_since on an event
       recorded in a capture says so
+    - A host buffer whose release failed only in the wait for queued work
+      (the memory is freed regardless) is not freed a second time by
+      Device->destroy
+    - compile croaks with an NVRTC error when no cubin or PTX is produced
+      (-dlto options yielded an empty image) and no longer wraps a PTX size
+      of 0
+    - write_array croaks instead of aborting the process when its staging
+      copy cannot be allocated
+    - Errors of calls made through the shared methods keep the caller's
+      line when the installation path contains a space
+    - Documentation: how write_array, fill and kernel arguments convert
+      values (v0.1.0 will check them); Event names Stream->wait_for
     - Documentation: methods returning a pair (driver_version,
       compute_capability, memory_info, ...) need list context; capture and
       host buffers; xt/perlcritic.t skips without Test::Perl::Critic
@@ -71,15 +83,17 @@ Revision history for Perl extension CUDA-DriverAPI
       caller's line; compile(undef) croaks; NUL bytes in strings passed to
       the driver or NVRTC as C strings (sources, names, options, name
       expressions, lowered names, kernel and variable names) croak
-      instead of truncating them; Stream->record checks its argument; write(undef) croaks instead of warning; an
-      array element type with trailing characters ("u8\0x") is unknown
+      instead of truncating them; Stream->record checks its argument;
+      write(undef) croaks instead of warning; an array element type with
+      trailing characters ("u8\0x") is unknown
     - The forked-child error suggests exec instead of creating a device,
       which the driver refuses; load documents that images must be trusted
     - Documentation: Error->log and description, the full list of what a
       capture refuses, copy and typed fill restrictions, launch's
       cooperative and the array methods' stream option in the headers,
-      suggested_block_size in scalar context; clearer abstracts for
-      CUDA::DriverAPI, Buffer and Memory
+      suggested_block_size in scalar context, CUDA::DriverAPI::Memory in
+      the list of objects; clearer abstracts for CUDA::DriverAPI, Buffer
+      and Memory
 
 v0.0.1 2026-12-05T03:18:49Z
 

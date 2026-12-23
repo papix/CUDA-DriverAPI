@@ -1,6 +1,7 @@
 package CUDA::DriverAPI::Device;
 use v5.40;
 use Carp                    ();
+use Scalar::Util            ();
 use CUDA::DriverAPI::Memory ();
 
 our $VERSION = "v0.0.1";
@@ -516,7 +517,17 @@ sub _release_resource ($self, $key, $token) {
     $self->_release_now_or_later(
         sub {
             my $resource = $self->{resources}{$key} // return;
-            $resource->[0]->($self->{context}, $resource->[1]) if $self->{context} && $self->_in_owner_process;
+            try {
+                $resource->[0]->($self->{context}, $resource->[1]) if $self->{context} && $self->_in_owner_process;
+            }
+            catch ($e) {
+
+                # _host_free frees the memory even when waiting for queued
+                # work before it fails: keep no record that would free it twice.
+                delete $self->{resources}{$key}
+                    if Scalar::Util::blessed($e) && $e->isa('CUDA::DriverAPI::Error') && $e->call eq 'CtxSynchronize';
+                die $e;
+            }
             delete $self->{resources}{$key};
         }
     );
