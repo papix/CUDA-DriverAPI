@@ -636,18 +636,13 @@ pack_row(pTHX_ AV *row, size_t n, elem_type type, int truncate, char *dst, size_
             path[depth] = i;
             croak("Element %s is a reference, not a number", format_path(aTHX_ path, depth + 1));
         }
-        /* Integer types are checked before any conversion, so that a
-         * non-numeric string croaks instead of warning (a __WARN__ handler
-         * would run Perl code). Floats convert text as C does (0, with Perl's
-         * warning): keep the element alive and re-check rows from here on. */
+        /* Checked before any conversion, so a non-numeric string croaks
+         * instead of warning (a __WARN__ handler would run Perl code). */
         if (defined) {
             const char *problem = NULL;
 
             if (type == ET_F32 || type == ET_F64) {
-                if (!SvNIOK(sv) && !looks_like_number(sv)) {
-                    sv_2mortal(SvREFCNT_inc_simple_NN(sv));
-                    *magic = 1;
-                }
+                problem = element_problem(aTHX_ sv, type, truncate, &bits);
             }
             /* Inline fast path for an in-range IV; the full check (strings,
              * UVs, NVs) otherwise. */

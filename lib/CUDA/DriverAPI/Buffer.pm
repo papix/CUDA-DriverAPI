@@ -294,10 +294,10 @@ given as strings), nothing wraps, saturates or becomes 0 silently. With
 C<< truncate => 1 >>, a fraction is first cut toward zero (C<3.7> becomes 3,
 C<-0.5> becomes 0) and the result must fit; nan, infinity, text that is not a
 number and values out of range still croak. C<undef> elements count as 0.
-C<f32> and C<f64> take any number: C<f32> rounds to the nearest float, and a
-value beyond the largest float becomes infinity, as C<pack 'f'> gives. A
-string that is not a number counts as 0 for them, with Perl's warning (a
-single value of L</fill> and of kernel arguments must be a number). It
+C<f32> and C<f64> take any number, including nan and infinity: C<f32> rounds
+to the nearest float, and a value beyond the largest float becomes infinity,
+as C<pack 'f'> gives. For every type, text that is not a number croaks (it
+never counts as 0 and never warns), as for L</fill> and kernel arguments. It
 croaks, naming the index, on an element that does not fit (e.g. C<Invalid i8
 element [1][2]: 300 (outside -128..127)>), on a row whose length differs from
 the first row's, on a row that is not an array reference, and on a leaf that

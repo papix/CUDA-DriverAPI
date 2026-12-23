@@ -229,6 +229,21 @@ subtest 'generated values against the reference (fixed seed)' => sub {
     ok !$bad, 'generated cases agree';
 };
 
+subtest 'floats take every number and refuse text, like fill and kernel arguments' => sub {
+    for my $type (qw(f32 f64)) {
+        for my $row (@TABLE) {
+            my ($label, $value, $exact) = @$row;
+            my $want = defined $exact ? undef : 'not a number';
+            is CUDA::DriverAPI::Memory::_element_problem($type, $value), $want, "$type $label: the single value check";
+            my (undef, $error) = write_bytes([$value], $type);
+            my $got = defined $error && $error =~ /\((not a number)\) at / ? $1 : $error;
+            is $got, $want, "$type $label: write_array";
+            my $packed = eval { CUDA::DriverAPI::Memory::_pack_element($type, $value) };
+            is defined $packed ? 'packed' : 'refused', defined $want ? 'refused' : 'packed', "$type $label: fill";
+        }
+    }
+};
+
 subtest 'integer types refuse text instead of warning' => sub {
     my @warnings;
     local $SIG{__WARN__} = sub { push @warnings, @_ };

@@ -50,7 +50,7 @@ sub write_bytes ($array, $type, $rank = 1, $size = 256) {
     return ($scratch, undef);
 }
 
-subtest 'floats keep converting like C' => sub {
+subtest 'floats convert numbers like C' => sub {
     my $inf = 9**9**9;
     my $nan = $inf - $inf;
     for my $type (qw(f32 f64)) {
@@ -153,30 +153,22 @@ subtest 'shapes' => sub {
     is $e7, undef, 'exactly the limit';
 };
 
-subtest 'non-numeric strings under FATAL warnings' => sub {
-
-    # Floats still convert text as Perl does (0 with a warning); the warning
-    # may be fatal and then the target stays untouched.
-    my $scratch = "\x55" x 16;
-    my $ptr     = unpack 'J', pack 'P', $scratch;
-    my $ok      = eval {
-        use warnings FATAL => 'numeric';
-        CUDA::DriverAPI::_write_array(undef, $ptr, 16, [ 1.5, 'abc' ], 'f64', 1, 0, 1);
-        1;
-    };
-    ok !$ok, 'f64: a fatal warning stops the conversion';
-    like $@, qr/isn't numeric/, 'the warning is the error';
-    is $scratch, "\x55" x 16, 'the target is unchanged';
-
+subtest 'text that is not a number croaks for floats without a warning' => sub {
     my @warnings;
-    {
-        local $SIG{__WARN__} = sub { push @warnings, @_ };
-        my ($b) = write_bytes([ 'abc', 2 ], 'f64');
-        is [ unpack 'd2', $b ], [ 0, 2 ], 'f64: text is 0';
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    for my $type (qw(f32 f64)) {
+        my $scratch = "\x55" x 16;
+        my $ptr     = unpack 'J', pack 'P', $scratch;
+        my $ok      = eval {
+            use warnings FATAL => 'numeric';
+            CUDA::DriverAPI::_write_array(undef, $ptr, 16, [ 1.5, 'abc' ], $type, 1, 0, 1);
+            1;
+        };
+        ok !$ok, "$type: croaks";
+        like $@, qr/\AInvalid \Q$type\E element \[1\]: abc \(not a number\) at /, "$type: the message";
+        is $scratch, "\x55" x 16, "$type: the target is unchanged";
     }
-    is scalar @warnings, 1, 'with one warning';
-    like $warnings[0], qr/isn't numeric/, 'about the number';
-
+    is \@warnings, [], 'and nothing warned';
 };
 
 subtest 'a croak leaves the target untouched' => sub {

@@ -100,25 +100,17 @@ subtest 'tied elements are read once, and may not change the array' => sub {
     tie $shrinking[1], 'Tied::Hook', 2, sub { splice @shrinking, 1 };
     like dies { $buffer->write_array(\@shrinking, type => 'i32') }, qr/changed while it was being converted/;
 
-    # A float takes text as 0 with Perl's warning, and a __WARN__ handler is
-    # Perl code: it may change the row it is converting.
-    my @strings = ('1', 'abc', '3');
-    {
-        use warnings;
-        local $SIG{__WARN__} = sub { @strings = () };
-        like dies { $buffer->write_array(\@strings, type => 'f32') }, qr/changed while it was being converted/,
-            'a __WARN__ handler emptying the row';
-    }
-
-    # An integer type refuses text before anything can warn.
-    my @refused = ('1', 'abc', '3');
-    {
+    # Text that is not a number croaks, for every type, before anything can
+    # warn (a __WARN__ handler is Perl code and could change the row).
+    my $wide = $dev->buffer(size => 24);    # three f64
+    for my $type (qw(i32 f32 f64)) {
+        my @refused = ('1', 'abc', '3');
         use warnings;
         my $warned;
         local $SIG{__WARN__} = sub { $warned++; @refused = () };
-        like dies { $buffer->write_array(\@refused, type => 'i32') },
-            qr/Invalid i32 element \[1\]: abc \(not a number\)/,
-            'a non-numeric string croaks';
+        like dies { $wide->write_array(\@refused, type => $type) },
+            qr/Invalid \Q$type\E element \[1\]: abc \(not a number\)/,
+            "a non-numeric string croaks ($type)";
         ok !$warned, 'before anything warns';
     }
 
@@ -166,6 +158,8 @@ subtest 'element values are checked like fill and kernel arguments' => sub {
         [ i16 => [1.5],                    qr/Invalid i16 element \[0\]: 1\.5 \(not an integer\)/ ],
         [ u32 => [4294967296],             qr/outside 0\.\.4294967295/ ],
         [ i32 => ['abc'],                  qr/Invalid i32 element \[0\]: abc \(not a number\)/ ],
+        [ f32 => ['1x'],                   qr/Invalid f32 element \[0\]: 1x \(not a number\)/ ],
+        [ f64 => [''],                     qr/Invalid f64 element \[0\]:  \(not a number\)/ ],
         [ i32 => [ 9**9**9 ],              qr/not an integer/ ],
         [ i64 => ['9223372036854775808'],  qr/outside -9223372036854775808\.\.9223372036854775807/ ],
         [ i64 => ['-9223372036854775809'], qr/outside -9223372036854775808\.\.9223372036854775807/ ],
@@ -185,13 +179,6 @@ subtest 'element values are checked like fill and kernel arguments' => sub {
         'the full i64 range';
     $buffer->write_array(['18446744073709551615'], type => 'u64');
     is $buffer->read_array(type => 'u64', dims => [1]), ['18446744073709551615'], 'and u64';
-    {
-        my @warnings;
-        local $SIG{__WARN__} = sub { push @warnings, @_ };
-        $buffer->write_array([ '1x', 2 ], type => 'f64');
-        is $buffer->read_array(type => 'f64', dims => [2]), [ 0, 2 ], 'floats still take text as 0 ...';
-        like "@warnings", qr/isn't numeric/, '... with Perl\'s warning';
-    }
     $buffer->write_array([ 1e300, -0.5 ], type => 'f32');
     is $buffer->read_array(type => 'f32', dims => [2]), [ 9**9**9, -0.5 ], 'floats beyond f32 become infinite';
 };
