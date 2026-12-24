@@ -35,6 +35,8 @@ jobs:
         with:
           perl-version: "5.44"
       - uses: Songmu/setup-minil@0d5985b33eb9dd718dd6c416f6c801b884fcb672 # v0.0.4
+        with:
+          version: v3.3.2 # as tagpr.yml, and as cpanfile requires for development
       - name: Install configure dependencies
         run: cpanm --notest --with-configure --installdeps .
       # The tarball is named after the module's version; the steps below
