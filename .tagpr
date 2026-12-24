@@ -1,0 +1,10 @@
+# tagpr opens a release pull request after each push to master; merging it tags
+# the release, and .github/workflows/release.yml uploads it to PAUSE.
+# Minilla owns the version and Changes: tagpr only passes the next version.
+[tagpr]
+    releaseBranch = master
+    changelog = false
+    command = minil prepare "$TAGPR_NEXT_VERSION"
+    versionFile = -
+    vPrefix = true
+    release = false

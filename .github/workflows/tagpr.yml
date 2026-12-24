@@ -1,0 +1,76 @@
+name: tagpr
+
+# Keeps a release pull request open for the changes on master. Its version is
+# the next patch version unless the pull request has the label tagpr:minor or
+# tagpr:major. Merging it creates the tag, then dispatches release.yml (a tag
+# pushed with GITHUB_TOKEN triggers no workflow by itself).
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time, so that close pushes do not race on the release branch.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  tagpr:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: read
+      pull-requests: write
+    outputs:
+      tag: ${{ steps.tagpr.outputs.tag }}
+      pull_request: ${{ steps.tagpr.outputs.pull_request }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tags and history: the base version and the changes since
+          persist-credentials: false
+      - uses: shogo82148/actions-setup-perl@eebc5c886de14ebbfcd2493d49a12007d2c30477 # v1.44.5
+        with:
+          perl-version: "5.44"
+      - uses: Songmu/setup-minil@0d5985b33eb9dd718dd6c416f6c801b884fcb672 # v0.0.4
+      # minil prepare reads the project (cpanfile, Build.PL generator)
+      - name: Install configure dependencies
+        run: cpanm --notest --with-configure --installdeps .
+      - id: tagpr
+        uses: Songmu/tagpr@967f2ab22be958948fb5bd439bfa3d404dd9dee8 # v1.21.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # The release pull request was opened or updated with GITHUB_TOKEN, which
+  # triggers no CI: run test.yml on its branch so that its checks show.
+  dispatch-ci:
+    needs: tagpr
+    if: needs.tagpr.outputs.pull_request != '' && needs.tagpr.outputs.tag == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the tests on the release branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ fromJSON(needs.tagpr.outputs.pull_request).head.ref }}
+        run: gh workflow run test.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+
+  dispatch-release:
+    needs: tagpr
+    if: needs.tagpr.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the release workflow on the new tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.tagpr.outputs.tag }}
+        run: gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"

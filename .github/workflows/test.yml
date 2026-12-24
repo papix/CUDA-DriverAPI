@@ -4,6 +4,9 @@ on:
   push:
     branches: [master]
   pull_request:
+  # tagpr.yml dispatches it on the release branch: a pull request that
+  # GITHUB_TOKEN opens or updates triggers no workflow by itself.
+  workflow_dispatch:
 
 permissions:
   contents: read
