@@ -4,7 +4,7 @@
       "papix <mail@papix.net>"
    ],
    "dynamic_config" : 0,
-   "generated_by" : "Minilla/v3.3.1",
+   "generated_by" : "Minilla/v3.3.2",
    "license" : [
       "perl_5"
    ],
@@ -75,7 +75,7 @@
          "web" : "https://github.com/papix/CUDA-DriverAPI"
       }
    },
-   "version" : "v0.0.2",
+   "version" : "v0.1.0",
    "x_contributors" : [
       "boolfool <boolfool0130@gmail.com>"
    ],
