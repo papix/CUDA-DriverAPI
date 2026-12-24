@@ -121,9 +121,10 @@ sub _get_into ($self, $ref, $stream) {
     return;
 }
 
-sub _array_put ($self, $array, $type, $rank, $stream) {
+sub _array_put ($self, $array, $type, $rank, $stream, $truncate) {
     my $device = $self->_ready('write');
-    return CUDA::DriverAPI::_write_array($device->_context, $self->{ptr}, $self->{size}, $array, $type, $rank, 0, 1);
+    return CUDA::DriverAPI::_write_array($device->_context, $self->{ptr}, $self->{size}, $array, $type, $rank, 0, 1,
+        $truncate);
 }
 
 sub _array_get ($self, $type, $dims, $into, $stream) {
