@@ -385,7 +385,11 @@ subtest 'GPU tests skip only when there is no driver or device' => sub {
         return sub { CUDA::DriverAPI::Error::_throw('CUDA', 'Init', 1, $name, undef, undef) };
     };
     is no_device_reason(sub { 1 }), undef, 'a working device does not skip';
-    for my $name (qw(CUDA_ERROR_NO_DEVICE CUDA_ERROR_NOT_INITIALIZED)) {
+    for my $name (
+        qw(CUDA_ERROR_NO_DEVICE CUDA_ERROR_NOT_INITIALIZED CUDA_ERROR_INSUFFICIENT_DRIVER
+        CUDA_ERROR_SYSTEM_DRIVER_MISMATCH CUDA_ERROR_COMPAT_NOT_SUPPORTED_ON_DEVICE)
+        )
+    {
         like no_device_reason($throw->($name)), qr/\ACUDA device is not available: CUDA error at Init: \Q$name\E/,
             "$name skips";
     }
@@ -396,9 +400,8 @@ subtest 'GPU tests skip only when there is no driver or device' => sub {
         isa_ok $e, ['CUDA::DriverAPI::Error'], "$name is not a reason to skip";
         is $e->name, $name, "the error is passed on ($name)";
     }
-    like dies {
-        no_device_reason(sub { die "CUDA driver too old: version 11000\n" })
-    }, qr/\ACUDA driver too old/, 'an old driver fails';
+    like no_device_reason(sub { die "CUDA driver too old: version 11000, CUDA 12.0 or later is required\n" }),
+        qr/\ACUDA device is not available: CUDA driver too old/, 'an old driver skips (installs must not fail)';
     like dies {
         no_device_reason(sub { die "something else\n" })
     }, qr/\Asomething else/, 'any other error fails';
@@ -428,6 +431,10 @@ subtest 'NUL bytes are refused before they truncate a C string' => sub {
     unlike $terminated // '', qr/The image is PTX text/, 'a NUL as the last byte is only the terminator';
     like dies { CUDA::DriverAPI::_load_library_data(undef, ".version 8.0\0\n\0") },
         qr/\AThe image is PTX text with a NUL byte at offset 12 at /, 'a NUL before the last byte';
+    like dies { CUDA::DriverAPI::_load_library_data(undef, "\t\r\n// x\n.version 8.0\0.target sm_75\n") },
+        qr/\AThe image is PTX text with a NUL byte at offset 20 at /, 'PTX after leading whitespace';
+    my $padded = dies { CUDA::DriverAPI::_load_library_data(0, ".version 8.0\n\0\0\0\0") };
+    unlike $padded // '', qr/The image is PTX text/, 'NUL padding at the end is not refused';
 };
 
 subtest 'NVRTC without a device' => sub {

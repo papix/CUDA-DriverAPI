@@ -1694,10 +1694,21 @@ CODE:
     const char *code = SvPVbyte(image, len);
 
     /* A binary image (ELF cubin, fatbin) holds NUL bytes and carries its own
-     * size. Text (PTX) ends at the first one, which would silently drop the
-     * rest; a NUL as the last byte is just the terminator. */
-    if (len > 0 && (code[0] == '/' || code[0] == '.' || code[0] == '\n' || code[0] == ' ') && strlen(code) + 1 < len) {
-        croak("The image is PTX text with a NUL byte at offset %" UVuf, (UV)strlen(code));
+     * size. Text (PTX: whitespace, then a directive or a comment) ends at the
+     * first one, which would silently drop the rest; NUL bytes at the end are
+     * only terminators or padding. */
+    if (len > 0) {
+        STRLEN text = strlen(code), i, first = 0;
+        while (first < text && (code[first] == ' ' || code[first] == '\t' || code[first] == '\r' || code[first] == '\n')) {
+            first++;
+        }
+        if (first < text && (code[first] == '.' || code[first] == '/')) {
+            for (i = text; i < len; i++) {
+                if (code[i] != '\0') {
+                    croak("The image is PTX text with a NUL byte at offset %" UVuf, (UV)text);
+                }
+            }
+        }
     }
 
     SET_CONTEXT(ctx);
