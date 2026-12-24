@@ -37,6 +37,10 @@ jobs:
         with:
           perl-version: "5.44"
       - uses: Songmu/setup-minil@0d5985b33eb9dd718dd6c416f6c801b884fcb672 # v0.0.4
+        with:
+          # v3.3.1 (the action's default) opens an editor on an empty
+          # {{$NEXT}} and hangs without a terminal; v3.3.2 skips that.
+          version: v3.3.2
       # minil prepare reads the project (cpanfile, Build.PL generator)
       - name: Install configure dependencies
         run: cpanm --notest --with-configure --installdeps .
@@ -44,6 +48,7 @@ jobs:
         uses: Songmu/tagpr@967f2ab22be958948fb5bd439bfa3d404dd9dee8 # v1.21.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EDITOR: "true" # never wait for an editor in minil prepare
 
   # The release pull request was opened or updated with GITHUB_TOKEN, which
   # triggers no CI: run test.yml on its branch so that its checks show.
