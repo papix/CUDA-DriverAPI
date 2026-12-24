@@ -4,7 +4,7 @@ use Carp                    ();
 use Scalar::Util            qw(looks_like_number);
 use CUDA::DriverAPI::Memory ();
 
-our $VERSION = "v0.0.2";
+our $VERSION = "v0.1.0";
 
 # pack() formats of the kernel argument types: the element types of arrays
 # plus device pointers. `bytes` passes an already packed string (e.g. a
