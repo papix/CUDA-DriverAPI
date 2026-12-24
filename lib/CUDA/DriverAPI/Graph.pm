@@ -2,7 +2,7 @@ package CUDA::DriverAPI::Graph;
 use v5.40;
 use Carp ();
 
-our $VERSION = "v0.0.1";
+our $VERSION = "v0.0.2";
 
 # While a stream captures, the objects that captured work uses (programs,
 # buffers, host buffers, events, graphs) are collected here by address, so

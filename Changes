@@ -2,6 +2,8 @@ Revision history for Perl extension CUDA-DriverAPI
 
 {{$NEXT}}
 
+v0.0.2 2026-12-24T06:20:41Z
+
     - Fix a heap overflow in HostBuffer->write (and host_buffer(data =>)):
       a value that stringifies longer the second time (overloading, ties)
       could be copied past the end of the page-locked memory

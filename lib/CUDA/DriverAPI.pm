@@ -2,7 +2,7 @@ package CUDA::DriverAPI;
 use v5.40;
 use Carp ();
 
-our $VERSION = "v0.0.1";
+our $VERSION = "v0.0.2";
 
 use XSLoader;
 XSLoader::load(__PACKAGE__, $VERSION);
