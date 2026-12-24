@@ -46,12 +46,40 @@ usual names, and gitleaks catches the rest. A false positive goes into
 
 `author/check-english.pl` finds Japanese text in files and (with `--commits`)
 commit messages; `author/lint.sh` runs both. `xt/release-content.t`, run by
-`minil test --release` and `minil release` in the build directory, checks what
+`minil test --release` in the build directory (CI runs it on every pull
+request, the release pull request included, before `release.yml` builds the
+tarball with `minil dist --skip-prepare --no-test`), checks what
 would be uploaded: only the usual files, no credentials or agent instructions,
 no Japanese text, and no secrets (gitleaks, when installed).
 
 C and XS are not auto-formatted (clang-format cannot parse XS); follow the
 surrounding style and `.editorconfig`.
+
+## Releasing
+
+Releases run on GitHub Actions (Minilla with tagpr, as in
+https://songmu.jp/riji/entry/2026-12-18-minilla-on-github-actions.html):
+
+1. Every push to `master` updates a release pull request (`tagpr.yml`). It runs
+   `minil prepare` with the next version: the patch version by default, or
+   the minor or major version when the pull request has the label
+   `tagpr:minor` or `tagpr:major`. Its `Changes` entry is what the pull
+   requests wrote under `{{$NEXT}}`: check it is complete, and review the
+   `META.json` and version diff like any other.
+2. Merging it creates the tag and dispatches `release.yml`, which builds the
+   tarball with `minil dist --skip-prepare --no-test` (`release-build.yml`),
+   attests it, uploads it to PAUSE and publishes a GitHub release.
+3. If the dispatch of `release.yml` ever fails, run it by hand on the tag
+   (Actions > release > Run workflow, "Use workflow from" the tag).
+
+One-time setup by the maintainer: a PAUSE API token in the repository secret
+`PAUSE_TOKEN` (or as a secret of the `release` environment, which can also
+require an approval before each upload; if it limits deployment branches,
+allow the tags `v*`, as the release runs on the tag), and "Allow GitHub Actions
+to create and approve pull requests" in the repository's Actions settings,
+which tagpr needs to open its pull request. tagpr uses GITHUB_TOKEN, whose
+pull requests trigger no workflow, so `tagpr.yml` dispatches `test.yml` on
+the release branch itself.
 
 ## Layout
 

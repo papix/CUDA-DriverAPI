@@ -72,10 +72,15 @@ Setup, commands, layout and style are in `CONTRIBUTING.md`; read it first.
   and `_record_pending` after queuing, so host access waits for them.
 - Versions are semantic versions in dotted form (`v0.0.1`; the maintainer's
   decision, 2026-12): every module's `$VERSION` is the same string, and
-  `minil release` bumps them all. Never switch to decimal versions (`0.02`):
+  `minil prepare` bumps them all. Never switch to decimal versions (`0.02`):
   `v0.0.1` numifies to `0.000001`, so the two forms do not compare as they
   read. While the major version is 0 the API may change; bump the minor
-  version for a breaking change.
+  version for a breaking change (label the release pull request
+  `tagpr:minor`). Releases go through GitHub Actions (CONTRIBUTING.md,
+  "Releasing"): `tagpr.yml` keeps a release pull request open that runs
+  `minil prepare` with the next version; merging it tags the release and
+  `release.yml` uploads the tarball to PAUSE. Do not run `minil release` by
+  hand.
 - Releasing a handle drops its owner token at once but its record
   (`allocations`, `libraries`, `resources`) only after the driver call
   succeeded, so `destroy` retries a failed free; during a capture the call is
