@@ -4,7 +4,7 @@
       "papix <mail@papix.net>"
    ],
    "dynamic_config" : 0,
-   "generated_by" : "Minilla/v3.3.2",
+   "generated_by" : "Minilla/v3.3.1",
    "license" : [
       "perl_5"
    ],
@@ -75,10 +75,10 @@
          "web" : "https://github.com/papix/CUDA-DriverAPI"
       }
    },
-   "version" : "v0.0.1",
+   "version" : "v0.0.2",
    "x_contributors" : [
       "boolfool <boolfool0130@gmail.com>"
    ],
-   "x_serialization_backend" : "JSON::PP version 4.16",
+   "x_serialization_backend" : "JSON::PP version 4.18",
    "x_static_install" : 0
 }

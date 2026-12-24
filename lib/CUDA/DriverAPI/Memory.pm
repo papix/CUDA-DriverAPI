@@ -3,7 +3,7 @@ use v5.40;
 use Carp         ();
 use Scalar::Util ();
 
-our $VERSION = "v0.0.1";
+our $VERSION = "v0.0.2";
 
 # The methods shared by device buffers (CUDA::DriverAPI::Buffer) and
 # page-locked host buffers (CUDA::DriverAPI::HostBuffer): byte and array
