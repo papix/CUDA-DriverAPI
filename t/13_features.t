@@ -17,11 +17,10 @@ subtest 'device attributes and identity' => sub {
     my ($major) = $dev->compute_capability;
     is $dev->attribute('compute_capability_major'), $major;
 
-    # The formats are the driver's; what the module promises is that they
-    # identify the device, the same for every object of it.
+    # The same for every object of the device.
     my $again = CUDA::DriverAPI->device;
-    like $dev->uuid,       qr/\S/, 'uuid';
-    like $dev->pci_bus_id, qr/\S/, 'pci_bus_id';
+    like $dev->uuid,       qr/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/, 'uuid: ' . $dev->uuid;
+    like $dev->pci_bus_id, qr/\A[0-9a-f]{4,8}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f]\z/i, 'pci_bus_id: ' . $dev->pci_bus_id;
     is $dev->uuid,       $again->uuid,       'uuid is stable';
     is $dev->pci_bus_id, $again->pci_bus_id, 'pci_bus_id is stable';
 

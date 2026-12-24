@@ -6,8 +6,9 @@ use CUDA::DriverAPI;
 our @EXPORT_OK = qw(no_device_reason);
 
 # Why the GPU tests cannot run, or undef if a device works. Only "there is no
-# driver or no device" is a reason to skip: any other failure (out of memory,
-# a broken driver, a bug in the module) must fail the test, not hide it. On
+# usable driver or device" is a reason to skip (no libcuda, a driver too old
+# or mismatched, no device): any other failure (out of memory, a bug in the
+# module) must fail the test, not hide it. On
 # 2026-12-22 a GPU host under memory pressure skipped most files and still
 # reported success.
 #
@@ -17,9 +18,10 @@ sub no_device_reason ($try = sub { CUDA::DriverAPI->device }) {
     my $error = $@;
     if (ref $error && $error->isa('CUDA::DriverAPI::Error')) {
         return "CUDA device is not available: $error"
-            if $error->name =~ /\ACUDA_ERROR_(?:NO_DEVICE|NOT_INITIALIZED)\z/;
+            if $error->name =~
+            /\ACUDA_ERROR_(?:NO_DEVICE|NOT_INITIALIZED|INSUFFICIENT_DRIVER|SYSTEM_DRIVER_MISMATCH|COMPAT_NOT_SUPPORTED_ON_DEVICE)\z/;
     }
-    elsif (!ref $error && $error =~ /\ACUDA driver not found: /) {
+    elsif (!ref $error && $error =~ /\ACUDA driver (?:not found|not usable|too old)[: ]/) {
         return "CUDA device is not available: $error";
     }
     die $error;

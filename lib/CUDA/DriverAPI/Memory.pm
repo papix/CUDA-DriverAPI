@@ -174,20 +174,20 @@ sub _check_range ($self, $offset, $size) {
     Carp::croak("Range $offset..@{[ _decimal_sum($offset, $size) ]} is outside the buffer of $self->{size} bytes");
 }
 
-# Whether $a + $b <= $limit for decimal digit strings. Below 2**53 numbers are
+# Whether $offset + $size <= $limit for decimal digit strings. Below 2**53 numbers are
 # exact; beyond, a wrapped buffer of up to 2**64 - 1 bytes needs exact sums.
-sub _sum_within ($a, $b, $limit) {
-    return $a + $b <= $limit if length($a) < 16 && length($b) < 16 && length($limit) < 16;
-    my $sum = _decimal_sum($a, $b);
+sub _sum_within ($offset, $size, $limit) {
+    return $offset + $size <= $limit if length($offset) < 16 && length($size) < 16 && length($limit) < 16;
+    my $sum = _decimal_sum($offset, $size);
     s/\A0+(?=.)// for $sum, $limit;
     return length($sum) < length($limit) || (length($sum) == length($limit) && $sum le $limit);
 }
 
-# $a + $b for decimal digit strings, as a string.
-sub _decimal_sum ($a, $b) {
-    return $a + $b if length($a) < 16 && length($b) < 16;
-    my $width = length($a) > length($b) ? length($a) : length($b);
-    my ($x, $y) = map { ('0' x ($width - length)) . $_ } $a, $b;
+# $m + $n for decimal digit strings, as a string.
+sub _decimal_sum ($m, $n) {
+    return $m + $n if length($m) < 16 && length($n) < 16;
+    my $width = length($m) > length($n) ? length($m) : length($n);
+    my ($x, $y) = map { ('0' x ($width - length)) . $_ } $m, $n;
     my ($sum, $carry) = ('', 0);
     for my $i (reverse 0 .. $width - 1) {
         my $d = substr($x, $i, 1) + substr($y, $i, 1) + $carry;

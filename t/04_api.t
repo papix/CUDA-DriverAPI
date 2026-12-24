@@ -31,8 +31,10 @@ subtest 'class methods' => sub {
     # The driver and NVRTC versions are major.minor numbers, in list context.
     my ($major, $minor) = CUDA::DriverAPI->driver_version;
     like "$major.$minor", qr/\A[0-9]+\.[0-9]+\z/, 'driver_version';
+    ok $major >= 12, "driver_version $major.$minor is CUDA 12 or later";
     my ($nv_major, $nv_minor) = CUDA::DriverAPI->nvrtc_version;
     like "$nv_major.$nv_minor", qr/\A[0-9]+\.[0-9]+\z/, 'nvrtc_version';
+    ok $nv_major >= 12, "nvrtc_version $nv_major.$nv_minor is CUDA 12 or later";
 };
 
 subtest 'device queries' => sub {
@@ -43,16 +45,17 @@ subtest 'device queries' => sub {
     ok $free > 0 && $free <= $total, "free $free of $total bytes";
 };
 
-subtest 'grid y and z stop at 65535, x does not' => sub {
+subtest 'grid limits are those of the device' => sub {
 
     # n = 0 makes every thread return at once, so only the launch limits count.
     my ($x, $y) = fresh_xy();
     my @args = ([ f32 => 2 ], $x, $y, [ i32 => 0 ]);
-    for my $grid ([ 65536, 65535 ], [ 1, 1, 65535 ], [ 1 << 20 ]) {
+    my ($max_y, $max_z) = map { $dev->attribute("max_grid_dim_$_") } qw(y z);
+    for my $grid ([ 65536, $max_y ], [ 1, 1, $max_z ], [ 1 << 20 ]) {
         ok lives { $axpy->launch(grid => $grid, block => 1, args => \@args); $dev->synchronize },
             "grid @$grid is allowed";
     }
-    for my $grid ([ 1, 65536 ], [ 1, 1, 65536 ], [ 1, 4294967295 ]) {
+    for my $grid ([ 1, $max_y + 1 ], [ 1, 1, $max_z + 1 ], [ 1, 4294967295 ]) {
         my $error = dies { $axpy->launch(grid => $grid, block => 1, args => \@args); $dev->synchronize };
         isa_ok $error, ['CUDA::DriverAPI::Error'], "grid @$grid";
         is $error->name, 'CUDA_ERROR_INVALID_VALUE', "grid @$grid is refused by the driver";
