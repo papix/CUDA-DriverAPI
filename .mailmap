@@ -1,0 +1,3 @@
+# Release commits are made by GitHub Actions (tagpr); map them to the
+# maintainer so that Minilla does not list the bot in x_contributors.
+papix <mail@papix.net> <41898282+github-actions[bot]@users.noreply.github.com>
