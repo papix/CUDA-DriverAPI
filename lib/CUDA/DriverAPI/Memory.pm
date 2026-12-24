@@ -170,9 +170,25 @@ sub _check_range ($self, $offset, $size) {
     for my $value ($offset, $size) {
         Carp::croak("Invalid offset or size: $value") unless $value =~ /\A[0-9]+\z/;
     }
-    Carp::croak("Range $offset..@{[ $offset + $size ]} is outside the buffer of $self->{size} bytes")
-        if $offset + $size > $self->{size};
-    return;
+    return if _sum_within($offset, $size, $self->{size});
+    Carp::croak("Range $offset..@{[ _range_end($offset, $size) ]} is outside the buffer of $self->{size} bytes");
+}
+
+# $offset + $size, exact: below 2**53 a number, beyond (a wrapped buffer may
+# be as large as 2**64 - 1 bytes) a Math::BigInt, as floating point sums
+# would lose the last byte.
+sub _range_end ($offset, $size) {
+    return $offset + $size if length($offset) < 16 && length($size) < 16;
+    require Math::BigInt;
+    return Math::BigInt->new($offset)->badd($size);
+}
+
+# Whether $offset + $size <= $limit (decimal digit strings).
+sub _sum_within ($offset, $size, $limit) {
+    my $end = _range_end($offset, $size);
+    return $end <= $limit unless ref $end || length($limit) >= 16;
+    require Math::BigInt;
+    return Math::BigInt->new("$end") <= Math::BigInt->new($limit);
 }
 
 # ---------------------------------------------------------------------------
