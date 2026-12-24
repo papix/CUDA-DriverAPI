@@ -138,7 +138,7 @@ subtest 'shapes' => sub {
 
     # The same element aliased several times.
     my $v = 7;
-    my ($b4) = write_bytes([ $v, $v, \$v == \$v ? $v : 0 ], 'u8');
+    my ($b4) = write_bytes([ $v, $v, $v ], 'u8');
     is [ unpack 'C3', $b4 ], [ 7, 7, 7 ], 'one scalar in several places';
 
     # Empty arrays store nothing.
@@ -387,7 +387,7 @@ subtest 'GPU tests skip only when there is no driver or device' => sub {
     is no_device_reason(sub { 1 }), undef, 'a working device does not skip';
     for my $name (
         qw(CUDA_ERROR_NO_DEVICE CUDA_ERROR_NOT_INITIALIZED CUDA_ERROR_INSUFFICIENT_DRIVER
-        CUDA_ERROR_SYSTEM_DRIVER_MISMATCH CUDA_ERROR_COMPAT_NOT_SUPPORTED_ON_DEVICE)
+        CUDA_ERROR_SYSTEM_DRIVER_MISMATCH CUDA_ERROR_COMPAT_NOT_SUPPORTED_ON_DEVICE CUDA_ERROR_STUB_LIBRARY)
         )
     {
         like no_device_reason($throw->($name)), qr/\ACUDA device is not available: CUDA error at Init: \Q$name\E/,

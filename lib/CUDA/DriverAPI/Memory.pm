@@ -171,29 +171,24 @@ sub _check_range ($self, $offset, $size) {
         Carp::croak("Invalid offset or size: $value") unless $value =~ /\A[0-9]+\z/;
     }
     return if _sum_within($offset, $size, $self->{size});
-    Carp::croak("Range $offset..@{[ _decimal_sum($offset, $size) ]} is outside the buffer of $self->{size} bytes");
+    Carp::croak("Range $offset..@{[ _range_end($offset, $size) ]} is outside the buffer of $self->{size} bytes");
 }
 
-# Whether $offset + $size <= $limit for decimal digit strings. Below 2**53 numbers are
-# exact; beyond, a wrapped buffer of up to 2**64 - 1 bytes needs exact sums.
+# $offset + $size, exact: below 2**53 a number, beyond (a wrapped buffer may
+# be as large as 2**64 - 1 bytes) a Math::BigInt, as floating point sums
+# would lose the last byte.
+sub _range_end ($offset, $size) {
+    return $offset + $size if length($offset) < 16 && length($size) < 16;
+    require Math::BigInt;
+    return Math::BigInt->new($offset)->badd($size);
+}
+
+# Whether $offset + $size <= $limit (decimal digit strings).
 sub _sum_within ($offset, $size, $limit) {
-    return $offset + $size <= $limit if length($offset) < 16 && length($size) < 16 && length($limit) < 16;
-    my $sum = _decimal_sum($offset, $size);
-    s/\A0+(?=.)// for $sum, $limit;
-    return length($sum) < length($limit) || (length($sum) == length($limit) && $sum le $limit);
-}
-
-# $m + $n for decimal digit strings, as a string.
-sub _decimal_sum ($m, $n) {
-    return $m + $n if length($m) < 16 && length($n) < 16;
-    my $width = length($m) > length($n) ? length($m) : length($n);
-    my ($x, $y) = map { ('0' x ($width - length)) . $_ } $m, $n;
-    my ($sum, $carry) = ('', 0);
-    for my $i (reverse 0 .. $width - 1) {
-        my $d = substr($x, $i, 1) + substr($y, $i, 1) + $carry;
-        ($sum, $carry) = (($d % 10) . $sum, int($d / 10));
-    }
-    return ($carry ? '1' : '') . $sum;
+    my $end = _range_end($offset, $size);
+    return $end <= $limit unless ref $end || length($limit) >= 16;
+    require Math::BigInt;
+    return Math::BigInt->new("$end") <= Math::BigInt->new($limit);
 }
 
 # ---------------------------------------------------------------------------
