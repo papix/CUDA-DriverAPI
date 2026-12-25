@@ -4,7 +4,7 @@ use Carp                    ();
 use Scalar::Util            ();
 use CUDA::DriverAPI::Memory ();
 
-our $VERSION = "v0.1.0";
+our $VERSION = "v0.1.1";
 
 # Created by CUDA::DriverAPI->device. Retains the device's primary context
 # and tracks what was allocated or loaded through it, so that destroy can
