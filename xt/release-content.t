@@ -3,9 +3,9 @@ use Test2::V0;
 use File::Spec;
 use FindBin;
 
-# Checks what would be uploaded to CPAN. `minil test --release` and
-# `minil release` run this inside the distribution's build directory, which
-# holds exactly the files of the tarball (MANIFEST).
+# Checks what would be uploaded to CPAN. `minil test --release` (run by CI,
+# also on the release pull request) runs this inside the distribution's build
+# directory, which holds exactly the files of the tarball (MANIFEST).
 skip_all 'release test (set RELEASE_TESTING)' unless $ENV{RELEASE_TESTING};
 
 my $root = File::Spec->catdir($FindBin::Bin, File::Spec->updir);
